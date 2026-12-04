@@ -6,10 +6,11 @@ diff --git a/ios/chrome/browser/download/coordinator/BUILD.gn b/ios/chrome/brows
 index 22e9450..688680a 100644
 --- a/ios/chrome/browser/download/coordinator/BUILD.gn
 +++ b/ios/chrome/browser/download/coordinator/BUILD.gn
-@@ -34,6 +34,7 @@ source_set("coordinator") {
+@@ -40,7 +40,8 @@ source_set("coordinator") {
  
    deps = [
      "//base",
+     "//base:i18n",
 +    "//build:blink_buildflags",
      "//components/history/core/common",
      "//components/prefs",

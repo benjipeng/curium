@@ -1723,7 +1723,41 @@ index 0014336..355bb91 100644
  #import "ios/chrome/browser/web/model/web_state_delegate_browser_agent.h"
  #endif
  #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
-@@ -1574,18 +1580,28 @@ - (void)initializeUI {
+@@ -500,23 +506,18 @@ - (void)performActionForShortcutItem:(UIApplicationShortcutItem*)shortcutItem
+ 
+ - (void)teardownUI {
+ #if BUILDFLAG(USE_BLINK)
+-  if (_curiumBrowserHost || _headlessBrowser) {
+-    [_curiumBrowserHost shutdown];
+-    _curiumBrowserHost = nil;
+-    _headlessBrowserProvider = nil;
+-    self.sceneState.UIEnabled = NO;
+-    if (_headlessBrowser) {
+-      ProfileIOS* profile = _headlessBrowser->GetProfile();
+-      if (BrowserList* browserList =
+-              BrowserListFactory::GetForProfileIfExists(profile)) {
+-        browserList->RemoveBrowser(_headlessBrowser.get());
+-      }
+-      @autoreleasepool {
+-        CloseAllWebStates(*_headlessBrowser->GetWebStateList(),
+-                          WebStateList::ClosingReason::kDefault);
++  if (_curiumBrowserHost || _headlessBrowser ||
++      [CrIOSEngineBootstrap shellBootstrapDelegate]) {
++    [CrIOSEngineBootstrap registerProfileHotSwapHandler:nil];
++    if (ApplicationContext* appContext = GetApplicationContext()) {
++      if (ProfileManagerIOS* manager = appContext->GetProfileManager()) {
++        manager->SetCuriumHotSwapRebindCallback({});
+       }
+-      _headlessBrowser.reset();
+     }
++  }
++  if (_curiumBrowserHost || _headlessBrowser) {
++    [self drainCuriumHeadlessBrowser];
++    self.sceneState.UIEnabled = NO;
+     [self.sceneState.profileState removeObserver:self];
+     [_sceneState.uiBlockerState removeObserver:self];
+     _sceneURLLoadingService.reset();
+@@ -1574,18 +1575,28 @@ - (void)initializeUI {
  }
  
  #if BUILDFLAG(USE_BLINK)
@@ -2160,40 +2194,6 @@ index 0014336..355bb91 100644
  }
  #endif
  
-@@ -1809,23 +2191,18 @@ - (void)setProfileState:(ProfileState*)profileState {
- 
- - (void)teardownUI {
- #if BUILDFLAG(USE_BLINK)
--  if (_curiumBrowserHost || _headlessBrowser) {
--    [_curiumBrowserHost shutdown];
--    _curiumBrowserHost = nil;
--    _headlessBrowserProvider = nil;
--    self.sceneState.UIEnabled = NO;
--    if (_headlessBrowser) {
--      ProfileIOS* profile = _headlessBrowser->GetProfile();
--      if (BrowserList* browserList =
--              BrowserListFactory::GetForProfileIfExists(profile)) {
--        browserList->RemoveBrowser(_headlessBrowser.get());
--      }
--      @autoreleasepool {
--        CloseAllWebStates(*_headlessBrowser->GetWebStateList(),
--                          WebStateList::ClosingReason::kDefault);
-+  if (_curiumBrowserHost || _headlessBrowser ||
-+      [CrIOSEngineBootstrap shellBootstrapDelegate]) {
-+    [CrIOSEngineBootstrap registerProfileHotSwapHandler:nil];
-+    if (ApplicationContext* appContext = GetApplicationContext()) {
-+      if (ProfileManagerIOS* manager = appContext->GetProfileManager()) {
-+        manager->SetCuriumHotSwapRebindCallback({});
-       }
--      _headlessBrowser.reset();
-     }
-+  }
-+  if (_curiumBrowserHost || _headlessBrowser) {
-+    [self drainCuriumHeadlessBrowser];
-+    self.sceneState.UIEnabled = NO;
-     [self.sceneState.profileState removeObserver:self];
-     [_sceneState.uiBlockerState removeObserver:self];
-     _sceneURLLoadingService.reset();
 diff --git a/ios/chrome/browser/shared/model/paths/paths.h b/ios/chrome/browser/shared/model/paths/paths.h
 index ce96316..7ce4bb8 100644
 --- a/ios/chrome/browser/shared/model/paths/paths.h

@@ -816,8 +816,8 @@ diff --git a/v8/src/deoptimizer/arm64/deoptimizer-arm64.cc b/v8/src/deoptimizer/
 index 18da04f..c403acd 100644
 --- a/v8/src/deoptimizer/arm64/deoptimizer-arm64.cc
 +++ b/v8/src/deoptimizer/arm64/deoptimizer-arm64.cc
-@@ -3,6 +3,7 @@
- // found in the LICENSE file.
+@@ -5,6 +5,7 @@
+ #include <type_traits>
  
  #include "src/api/api.h"
 +#include "src/base/platform/ios-jit-memory.h"
@@ -839,13 +839,14 @@ diff --git a/v8/src/heap/code-range.cc b/v8/src/heap/code-range.cc
 index 2035801..6bd5205 100644
 --- a/v8/src/heap/code-range.cc
 +++ b/v8/src/heap/code-range.cc
-@@ -12,7 +12,9 @@
+@@ -12,8 +12,10 @@
  #include "src/base/bits.h"
  #include "src/base/lazy-instance.h"
  #include "src/base/once.h"
 +#include "src/base/platform/ios-jit-memory.h"
  #include "src/codegen/constants-arch.h"
 +#include "src/codegen/flush-instruction-cache.h"
+ #include "src/common/code-memory-access-inl.h"
  #include "src/common/globals.h"
  #include "src/flags/flags.h"
  #include "src/heap/heap-inl.h"
@@ -914,20 +915,33 @@ index 2035801..6bd5205 100644
    const size_t kPageSize = NormalPage::kPageSize;
    const size_t allocate_page_size = page_allocator->AllocatePageSize();
    CHECK(IsAligned(kPageSize, allocate_page_size));
-@@ -588,8 +641,10 @@ uint8_t* CodeRange::RemapEmbeddedBuiltins(Isolate* isolate,
-     // Builtins should start at a page boundary, see
-     // platform-embedded-file-writer-mac.cc. If it's not the case (e.g. if the
+@@ -596,10 +649,10 @@ uint8_t* CodeRange::RemapEmbeddedBuiltins(Isolate* isolate,
      // embedded builtins are not coming from the binary), fall back to copying.
--    bool source_is_remappable = IsAligned(
--        reinterpret_cast<uintptr_t>(embedded_blob_code), commit_page_size);
+     // Also skip remapping if the code range is sealed, since remapping onto a
+     // sealed mapping is disallowed.
+-    bool source_is_remappable =
+-        !is_sealed() &&
 +    bool source_is_remappable =
-+        !base::IOSJitMemory::IsTxmDualMap() &&
-+        IsAligned(reinterpret_cast<uintptr_t>(embedded_blob_code),
-+                  commit_page_size);
++        !base::IOSJitMemory::IsTxmDualMap() && !is_sealed() &&
+         IsAligned(reinterpret_cast<uintptr_t>(embedded_blob_code),
+                   commit_page_size);
  #if defined(V8_OS_LINUX)
      // On Linux, RemapPages is destructive unless the source is a
      // file-backed mapping, so only remap when the embedded blob is the one
-@@ -621,8 +676,11 @@ uint8_t* CodeRange::RemapEmbeddedBuiltins(Isolate* isolate,
+@@ -620,20 +673,23 @@ uint8_t* CodeRange::RemapEmbeddedBuiltins(Isolate* isolate,
+   }
+ 
+   if (V8_HEAP_USE_PTHREAD_JIT_WRITE_PROTECT ||
+       V8_HEAP_USE_BECORE_JIT_WRITE_PROTECT || ThreadIsolation::Enabled() ||
+-      is_sealed()) {
++      is_sealed() || base::IOSJitMemory::IsTxmDualMap()) {
+     // iOS code pages are already RWX and don't need to be modified.
+ #if !defined(V8_TARGET_OS_IOS)
+     if (!page_allocator()->RecommitPages(embedded_blob_code_copy, code_size,
+                                          PageAllocator::kReadWriteExecute)) {
+       V8::FatalProcessOutOfMemory(isolate,
+                                   "Re-embedded builtins: recommit pages");
+     }
  #endif  // defined(V8_TARGET_OS_IOS)
      RwxMemoryWriteScope rwx_write_scope(
          "Enable write access to copy the blob code into the code range");

@@ -195,10 +195,9 @@ index e84d8036d8fa335e571c134ff33c5cb0f7b3bf63..02af86abd25ef07c6807ca07dc035994
          GetApplicationContext()->GetVariationsService();
      auto dogfood_status =
 diff --git a/ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.mm b/ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.mm
-index 128c49beb2c86d6205d8d93c71159340974107b2..93b42f1f26b528f7c07c01cf21eecb8d0fd1b5cc 100644
 --- a/ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.mm
 +++ b/ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.mm
-@@ -16,9 +16,7 @@
+@@ -18,13 +18,10 @@
  #import "components/optimization_guide/core/hints/optimization_guide_store.h"
  #import "components/optimization_guide/core/optimization_guide_features.h"
  #import "ios/chrome/browser/optimization_guide/model/ios_chrome_hints_manager.h"
@@ -208,23 +207,11 @@ index 128c49beb2c86d6205d8d93c71159340974107b2..93b42f1f26b528f7c07c01cf21eecb8d
  #import "ios/chrome/browser/shared/model/application_context/application_context.h"
  #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
  #import "ios/chrome/browser/shared/model/paths/paths.h"
-@@ -28,15 +26,6 @@
- 
- namespace {
- 
--// Returns the NetworkContext from `weak_profile` or nullptr.
--network::mojom::NetworkContext* GetNetworkContext(
--    base::WeakPtr<ProfileIOS> weak_profile) {
--  if (ProfileIOS* profile = weak_profile.get()) {
--    return profile->GetNetworkContext();
--  }
--  return nullptr;
--}
--
- std::unique_ptr<KeyedService> BuildOptimizationGuideService(
-     ProfileIOS& profile) {
-   if (!optimization_guide::features::IsOptimizationHintsEnabled()) {
-@@ -58,15 +47,6 @@
+-#import "ios/chrome/browser/shared/model/profile/network_context_util.h"
+ #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+ #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+ #import "services/network/public/cpp/shared_url_loader_factory.h"
+@@ -52,15 +49,6 @@
      hint_store = original_ogs->GetHintsManager()->hint_store();
    }
  
@@ -240,18 +227,18 @@ index 128c49beb2c86d6205d8d93c71159340974107b2..93b42f1f26b528f7c07c01cf21eecb8d
    auto service = std::make_unique<OptimizationGuideService>(
        proto_db_provider, profile_path, profile.IsOffTheRecord(),
        std::string(GetApplicationContext()
-@@ -76,8 +56,8 @@
+@@ -70,8 +58,8 @@
        hint_store, profile.GetPrefs(),
        BrowserListFactory::GetForProfile(profile),
        GetApplicationContext()->GetSharedURLLoaderFactory(),
 -      IdentityManagerFactory::GetForProfile(profile), std::move(delegate),
--      base::BindRepeating(&GetNetworkContext, profile.AsWeakPtr()));
+-      base::BindRepeating(&GetNetworkContextFromProfile, profile.AsWeakPtr()));
 +      IdentityManagerFactory::GetForProfile(profile), /*delegate=*/nullptr,
 +      network::NetworkContextGetter());
  
    service->DoFinalInit(
        BackgroundDownloadServiceFactory::GetForProfile(profile));
-@@ -108,7 +88,6 @@
+@@ -100,7 +88,6 @@
    DependsOn(BackgroundDownloadServiceFactory::GetInstance());
    DependsOn(BrowserListFactory::GetInstance());
    DependsOn(IdentityManagerFactory::GetInstance());

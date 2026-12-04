@@ -215,10 +215,10 @@ index f93dcea..77fdfb8 100644
      "//ios/chrome/browser/lens/ui_bundled:coordinator",
      "//ios/chrome/browser/lens_overlay/coordinator",
      "//ios/chrome/browser/lens_overlay/model",
-@@ -345,7 +344,6 @@ source_set("ui_bundled") {
+@@ -344,7 +343,6 @@ source_set("ui_bundled") {
+     "//ios/chrome/browser/unit_conversion/ui_bundled:coordinator",
      "//ios/chrome/browser/url_loading/model",
      "//ios/chrome/browser/url_loading/model:new_tab_animation_tab_helper",
-     "//ios/chrome/browser/view_source/model",
 -    "//ios/chrome/browser/voice/model",
      "//ios/chrome/browser/voice/ui_bundled",
      "//ios/chrome/browser/web/model",
@@ -227,25 +227,15 @@ diff --git a/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm b
 index d092fc1..0518b4a 100644
 --- a/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm
 +++ b/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm
-@@ -255,7 +255,6 @@
+@@ -245,7 +245,6 @@
+ #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
  #import "ios/chrome/browser/url_loading/model/url_loading_notifier_browser_agent.h"
  #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
- #import "ios/chrome/browser/view_source/model/view_source_browser_agent.h"
 -#import "ios/chrome/browser/voice/model/voice_search_navigations_tab_helper.h"
  #import "ios/chrome/browser/voice/ui_bundled/text_to_speech_playback_controller.h"
  #import "ios/chrome/browser/voice/ui_bundled/text_to_speech_playback_controller_factory.h"
  #import "ios/chrome/browser/web/model/choose_file/choose_file_tab_helper.h"
-@@ -1801,6 +1800,9 @@ - (void)preloadVoiceSearch {
- }
- 
- - (void)startVoiceSearch {
-+  if (!ios::provider::IsVoiceSearchEnabled()) {
-+    return;
-+  }
-   id<SceneCommands> sceneHandler =
-       HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
-   [sceneHandler stopAllVoiceSearch];
-@@ -2013,6 +2015,13 @@ - (void)showComposeboxFromEntrypoint:(ComposeboxEntrypoint)entrypoint
+@@ -1800,6 +1799,13 @@ - (void)showComposeboxFromEntrypoint:(ComposeboxEntrypoint)entrypoint
  }
  
  - (void)showComposeboxWithParams:(ComposeboxFocusParams*)params {
@@ -259,6 +249,16 @@ index d092fc1..0518b4a 100644
    if (_composeboxCoordinator) {
      return;
    }
+@@ -1879,6 +1885,9 @@ - (void)preloadVoiceSearch {
+ }
+ 
+ - (void)startVoiceSearch {
++  if (!ios::provider::IsVoiceSearchEnabled()) {
++    return;
++  }
+   id<SceneCommands> sceneHandler =
+       HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
+   [sceneHandler stopAllVoiceSearch];
 @@ -3169,10 +3178,6 @@ - (void)voiceSearchCoordinator:(ChromeCoordinator*)coordinator
               didRecognizeQuery:(NSString*)query {
    CHECK_EQ(coordinator, _voiceSearchCoordinator);
@@ -457,16 +457,15 @@ index d4305e0..5f9535e 100644
  
    switch (card) {
      case ContentSuggestionsModuleType::kPriceTrackingPromo:
-@@ -1626,8 +1629,9 @@ - (void)recordTipInteractionIfNeeded:(segmentation_platform::TipIdentifier)tip {
-     segmentation_platform::home_modules::HomeModulesCardRegistry* registry =
-         segmentation_platform::SegmentationPlatformServiceFactory::
-             GetHomeCardRegistryForProfile(self.profile);
--    CHECK(registry);
--    registry->NotifyCardInteracted(std::string(name.value()).c_str());
-+    if (registry) {
-+      registry->NotifyCardInteracted(std::string(name.value()).c_str());
-+    }
-   }
+@@ -1664,7 +1667,8 @@ - (void)notifyTipInteracted:(TipIdentifier)tip {
+   segmentation_platform::home_modules::HomeModulesCardRegistry* registry =
+       segmentation_platform::SegmentationPlatformServiceFactory::
+           GetHomeCardRegistryForProfile(self.profile);
+-  CHECK(registry);
+-  registry->NotifyCardInteracted(name.value());
++  if (registry) {
++    registry->NotifyCardInteracted(name.value());
++  }
  }
  
 diff --git a/ios/chrome/browser/intelligence/features/features.mm b/ios/chrome/browser/intelligence/features/features.mm
@@ -515,37 +514,6 @@ index 0fb7a94..dfdb3fe 100644
    WebNavigationBrowserAgent::CreateForBrowser(browser);
  
    if (!browser_is_off_record) {
-diff --git a/ios/chrome/browser/main/ui_bundled/default_browser_promo_scene_agent.mm b/ios/chrome/browser/main/ui_bundled/default_browser_promo_scene_agent.mm
-index 294e855..9fde4ff 100644
---- a/ios/chrome/browser/main/ui_bundled/default_browser_promo_scene_agent.mm
-+++ b/ios/chrome/browser/main/ui_bundled/default_browser_promo_scene_agent.mm
-@@ -171,6 +171,15 @@
-     return;
-   }
- 
-+  auto* deviceSwitcherDispatcher =
-+      segmentation_platform::SegmentationPlatformServiceFactory::
-+          GetDispatcherForProfile(self.sceneState.profileState.profile);
-+  if (!deviceSwitcherDispatcher) {
-+    // [curium] The disabled segmentation service has no dispatcher.
-+    [self updateGenericPromoRegistration];
-+    return;
-+  }
-+
-   // Only evaluate the propensity model for clients who pass non-model promo
-   // eligibility and read-only FET cooldown checks.
-   if (![self isUserEligibleForPromo]) {
-@@ -199,9 +208,7 @@
-       segmentation_platform::kCountryBRIIM,
-       segmentation_platform::processing::ProcessedValue::FromFloat(isBRIIM));
-   segmentation_platform::ClassificationResult deviceSwitcherResult =
--      segmentation_platform::SegmentationPlatformServiceFactory::
--          GetDispatcherForProfile(self.sceneState.profileState.profile)
--              ->GetCachedClassificationResult();
-+      deviceSwitcherDispatcher->GetCachedClassificationResult();
-   BOOL isAndroidPhone = NO;
-   BOOL isIOSPhoneChrome = NO;
-   BOOL isSyncedAndFirstDevice = NO;
 diff --git a/ios/chrome/browser/metrics/model/BUILD.gn b/ios/chrome/browser/metrics/model/BUILD.gn
 index 1b86aee..698b052 100644
 --- a/ios/chrome/browser/metrics/model/BUILD.gn
@@ -667,7 +635,7 @@ index fb64c65..0014336 100644
  #import "ios/chrome/browser/lens_overlay/model/lens_overlay_tab_helper.h"
  #import "ios/chrome/browser/level_up/model/level_up_scene_agent.h"
  #import "ios/chrome/browser/main/ui_bundled/browser_lifecycle_manager.h"
-@@ -152,15 +151,12 @@
+@@ -143,16 +142,12 @@
  #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
  #import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
  #import "ios/chrome/browser/shared/public/commands/google_one_commands.h"
@@ -682,6 +650,7 @@ index fb64c65..0014336 100644
 -#import "ios/chrome/browser/shared/public/commands/search_image_with_lens_command.h"
  #import "ios/chrome/browser/shared/public/commands/show_signin_command.h"
  #import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
+-#import "ios/chrome/browser/shared/public/commands/voice_search_commands.h"
  #import "ios/chrome/browser/shared/public/features/features.h"
 @@ -193,7 +189,6 @@
  #import "ios/public/provider/chrome/browser/cobalt/cobalt_api.h"
@@ -705,14 +674,31 @@ index fb64c65..0014336 100644
    // A property to track a pending Remote Actor credential sharing request
    // across tab switcher dismissal.
    std::optional<RemoteActorRequest> _remoteActorRequest;
-@@ -600,31 +588,15 @@ - (ProceduralBlock)completionBlockForTriggeringAction:
+@@ -518,7 +506,6 @@ - (void)teardownUI {
+     [self.sceneState.profileState removeObserver:self];
+     [_sceneState.uiBlockerState removeObserver:self];
+     _sceneURLLoadingService.reset();
+-    _imageTranscoder = nullptr;
+     return;
+   }
+ #endif
+@@ -551,8 +538,6 @@ - (void)teardownUI {
+   [self.sceneState.profileState removeObserver:self];
+   [_sceneState.uiBlockerState removeObserver:self];
+   _sceneURLLoadingService.reset();
+-
+-  _imageTranscoder = nullptr;
+ }
+ 
+ #pragma mark - Private Properties
+@@ -656,31 +656,15 @@ - (ProceduralBlock)completionBlockForTriggeringAction:
    __weak __typeof(self) weakSelf = self;
    switch (action) {
      case START_VOICE_SEARCH:
 -      return ^{
--        id<BrowserCoordinatorCommands> handler = HandlerForProtocol(
+-        id<VoiceSearchCommands> handler = HandlerForProtocol(
 -            weakSelf.currentInterface.browser->GetCommandDispatcher(),
--            BrowserCoordinatorCommands);
+-            VoiceSearchCommands);
 -        [handler startVoiceSearch];
 -      };
 -    case START_QR_CODE_SCANNER:
@@ -768,35 +754,19 @@ index fb64c65..0014336 100644
      case REMOTE_ACTOR_CREDENTIAL_SHARING:
        return ^{
          [weakSelf handleRemoteActorCredentialSharing];
-@@ -1009,7 +980,6 @@ - (void)openSelectedTabInMode:(ApplicationModeForTabOpening)tabOpeningTargetMode
-                                          ? self.mainInterface
-                                          : self.incognitoInterface;
-   AppStartupParameters* startupParameters = self.startupParameters;
--  _imageSearchData = [startupParameters imageSearchData];
-   if (startupParameters && startupParameters.remoteActorRequest) {
-     _remoteActorRequest = startupParameters.remoteActorRequest;
-   } else {
-@@ -1859,7 +1829,6 @@ - (void)teardownUI {
-     [self.sceneState.profileState removeObserver:self];
-     [_sceneState.uiBlockerState removeObserver:self];
-     _sceneURLLoadingService.reset();
--    _imageTranscoder = nullptr;
-     return;
-   }
- #endif
-@@ -1892,8 +1861,6 @@ - (void)teardownUI {
-   [self.sceneState.profileState removeObserver:self];
-   [_sceneState.uiBlockerState removeObserver:self];
-   _sceneURLLoadingService.reset();
--
--  _imageTranscoder = nullptr;
- }
- 
- // Formats string for display on iPadOS application switcher with the
-@@ -2345,45 +2312,6 @@ - (void)finishActivatingBrowserDismissingTabSwitcher {
+@@ -1201,7 +1185,6 @@ - (void)openSelectedTabInMode:(ApplicationModeForTabOpening)tabOpeningTargetMode
+   // in its task requests, which pass them in `completion`.
+   if (!IsEnableNewStartupFlowEnabled()) {
+     AppStartupParameters* startupParameters = self.startupParameters;
+-    _imageSearchData = [startupParameters imageSearchData];
+     if (startupParameters && startupParameters.remoteActorRequest) {
+       _remoteActorRequest = startupParameters.remoteActorRequest;
+     } else {
+@@ -2396,47 +2363,6 @@ - (void)finishActivatingBrowserDismissingTabSwitcher {
    }
  }
  
+-// LINT.IfChange(ShareExtensionLensImageSearch)
 -// Starts a lens search for share extension.
 -- (void)searchShareExtensionImageWithLens {
 -  CHECK(_imageSearchData);
@@ -835,6 +805,7 @@ index fb64c65..0014336 100644
 -         entryPoint:LensEntrypoint::ContextMenu];
 -  [lensHandler searchImageWithLens:command];
 -}
+-// LINT.ThenChange(//ios/chrome/app/task_request_for_xcallback_url_context.mm:ShareExtensionLensImageSearch)
 -
  - (void)startQRCodeScanner {
    if (!self.currentInterface.browser) {

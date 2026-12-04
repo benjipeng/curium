@@ -1301,9 +1301,9 @@ diff --git a/third_party/blink/renderer/modules/ai/on_device_translation/languag
 index fd5fe7a..f26d60a 100644
 --- a/third_party/blink/renderer/modules/ai/on_device_translation/language_detector.cc
 +++ b/third_party/blink/renderer/modules/ai/on_device_translation/language_detector.cc
-@@ -7,6 +7,10 @@
- #include "base/check_deref.h"
+@@ -13,6 +13,10 @@
  #include "base/containers/fixed_flat_set.h"
+ #include "base/containers/span.h"
  #include "base/metrics/histogram_functions.h"
 +#include "build/build_config.h"
 +#if BUILDFLAG(IS_IOS)

@@ -1,9 +1,9 @@
-# Pinned upstream Chromium revision verified green on chromium/ci/ios-blink-rel-fyi.
-# Advance via: python3 scripts/resolve_pin.py --write
-CHROMIUM_REV=aaaaebc70d8639eef7ec4775983a5e398e7a5ba7
-CHROMIUM_VERSION=160.0.8171.0
-V8_REV=a962f9d9df1164d012b5d5c6d9d96d7597e04fc5
-ANGLE_REV=3a3f2607bf975bfe7834a8bae5482a4334220123
+# Pinned upstream Chromium revision on M160 Beta release branch (refs/branch-heads/8195, tag 160.0.8195.7).
+# Advance trunk via: python3 scripts/resolve_pin.py --write (or pin release tags manually).
+CHROMIUM_REV=1247e6224261a4f7bbb02bff4cd09d699abc590d
+CHROMIUM_VERSION=160.0.8195.7
+V8_REV=fcc085b0cc9acb2dad678d4121b4c8aa5d7ec078
+ANGLE_REV=bd9c87d854be23a09d804460b1346f0c6a3ee0c7
 XCODE_APP=/Applications/Xcode_27.1.app
 XCODE_BUILD=27A9275
 BUNDLE_ID_PREFIX=com.benjipeng.chromiumblink

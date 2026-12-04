@@ -9,7 +9,6 @@
 0008-ios-sideload-enable-translate.patch
 0009-ios-sideload-system-proxy.patch
 0010-ios-sideload-user-agent-ios-version.patch
-0011-ios-sideload-overscroll-touch-cancel.patch
 0013-ios-sideload-downloads.patch
 0014-ios-sideload-responder-actions.patch
 0015-ios-sideload-text-edit-menu.patch
@@ -31,13 +30,9 @@
 0032-ios-sideload-hide-google-lens.patch
 0033-ios-sideload-file-upload-menu.patch
 0034-ios-sideload-chrome-scheme-pages.patch
-0035-ios-sideload-insets-after-half-turn.patch
 0036-ios-sideload-page-while-turning.patch
 0037-ios-sideload-notch-in-landscape.patch
 0038-ios-sideload-one-resize-per-turn.patch
-0039-ios-duo-keep-omnibox-padding-in-points.patch
-0040-ios-duo-avoid-vertical-fold-in-tab-grid.patch
-0041-ios-duo-align-bottom-omnibox-suggestions.patch
 0046-ios-sideload-google-services-off-by-default.patch
 0047-ios-extensions-guard-renderer-chrome-resources.patch
 0048-ios-extensions-guard-test-support-chrome-buildflags.patch

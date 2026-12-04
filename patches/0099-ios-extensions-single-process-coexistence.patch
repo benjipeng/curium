@@ -208,7 +208,7 @@ diff --git a/extensions/browser/extension_function_dispatcher.cc b/extensions/br
 index 14012e7bc670edbd17247ba99f657a5cfc9eeb40..23eddadc10c8895f5726c5c2d97af5396282eed1 100644
 --- a/extensions/browser/extension_function_dispatcher.cc
 +++ b/extensions/browser/extension_function_dispatcher.cc
-@@ -26,11 +26,13 @@
+@@ -26,6 +26,7 @@
  #include "base/values.h"
  #include "build/build_config.h"
  #include "content/public/browser/browser_thread.h"
@@ -216,14 +216,8 @@ index 14012e7bc670edbd17247ba99f657a5cfc9eeb40..23eddadc10c8895f5726c5c2d97af539
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/render_process_host.h"
  #include "content/public/browser/render_process_host_observer.h"
- #include "content/public/browser/security_principal.h"
- #include "content/public/browser/service_worker_context.h"
-+#include "content/public/browser/site_instance.h"
- #include "content/public/browser/web_contents.h"
- #include "content/public/browser/web_contents_observer.h"
- #include "content/public/common/child_process_id.h"
-@@ -57,6 +59,7 @@
- #include "extensions/common/mojom/context_type.mojom.h"
+@@ -60,6 +61,7 @@
+ #include "extensions/common/mojom/response_wrapper.mojom.h"
  #include "extensions/common/trace_util.h"
  #include "mojo/public/cpp/bindings/message.h"
 +#include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"

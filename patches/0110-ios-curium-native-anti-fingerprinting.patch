@@ -1524,14 +1524,12 @@ index 932181b..b54c626 100644
      }
  #endif
 diff --git a/third_party/blink/renderer/core/execution_context/execution_context.cc b/third_party/blink/renderer/core/execution_context/execution_context.cc
-index 0f95cf1..f8f6bcf 100644
 --- a/third_party/blink/renderer/core/execution_context/execution_context.cc
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.cc
-@@ -27,6 +27,15 @@
-
- #include "third_party/blink/renderer/core/execution_context/execution_context.h"
-
-+#include "build/build_config.h"
+@@ -34,6 +34,13 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/tracing/protos/chrome_track_event.pbzero.h"
+ #include "build/build_config.h"
 +#if BUILDFLAG(IS_IOS)
 +#include "third_party/blink/public/common/curium/curium_fingerprint_config.h"
 +#include "third_party/blink/renderer/core/frame/frame.h"
@@ -1539,10 +1537,9 @@ index 0f95cf1..f8f6bcf 100644
 +#include "third_party/blink/renderer/core/frame/local_frame.h"
 +#include "third_party/blink/renderer/core/workers/worker_global_scope.h"
 +#endif
-+
- #include "base/auto_reset.h"
- #include "base/metrics/histogram_functions.h"
- #include "base/tracing/protos/chrome_track_event.pbzero.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/public/common/permissions_policy/document_policy_features.h"
+ #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink-forward.h"
 @@ -688,4 +697,63 @@ bool ExecutionContext::IsInjectionMitigatedContext() const {
           GetContentSecurityPolicy()->TrustedTypesRequired();
  }

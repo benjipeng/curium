@@ -202,7 +202,7 @@ index f2fc462c9b6a724b9633626df26538ae3e051703..a518f17bb98b76a80e117f4db94204a3
                                ui::EventTimeStampFromSeconds([event timestamp]));
    // TODO(dtapuska): Enable
 @@ -331,11 +377,8 @@ bool IsSystemKeyEvent(const blink::WebKeyboardEvent& event) {
-   result.unique_touch_event_id = ui::GetNextTouchEventId();
+   result.unique_touch_event_id = ui::GetNextEventId();
  
    size_t touch_index = 0;
 -  if (type == blink::WebInputEvent::Type::kTouchStart) {

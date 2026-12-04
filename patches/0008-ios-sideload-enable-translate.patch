@@ -70,16 +70,16 @@ index e5a8246bef299bb9a92f6ed4e3068f4717f3d511..95546c2ec071fbca0aee515ec7e3b3d3
 @@ -37,8 +51,13 @@ void WebWithErrorToContentJavaScriptCallbackAdapter(
      parameter_strings[i] = base::WriteJson(parameters[i]).value_or("");
    }
-   std::string joined_paramters = base::JoinString(parameter_strings, ",");
+   std::string joined_parameters = base::JoinString(parameter_strings, ",");
 -  return base::UTF8ToUTF16(base::StringPrintf("__gCrWeb.%s(%s)", name.c_str(),
--                                              joined_paramters.c_str()));
+-                                              joined_parameters.c_str()));
 +  std::optional<std::pair<std::string_view, std::string_view>> name_parts =
 +      base::SplitStringOnce(name, '.');
 +  std::string api_name(name_parts ? name_parts->first : "");
 +  std::string function_name(name_parts ? name_parts->second : name);
 +  return base::UTF8ToUTF16(base::StringPrintf(
 +      "__gCrWeb.callFunctionInGcrWeb(\"%s\", \"%s\", [%s])",
-+      api_name.c_str(), function_name.c_str(), joined_paramters.c_str()));
++      api_name.c_str(), function_name.c_str(), joined_parameters.c_str()));
  }
  
  }  // namespace

@@ -3289,12 +3289,11 @@ diff --git a/ios/chrome/browser/main/model/BUILD.gn b/ios/chrome/browser/main/mo
 index cbac7e9..b73aaac 100644
 --- a/ios/chrome/browser/main/model/BUILD.gn
 +++ b/ios/chrome/browser/main/model/BUILD.gn
-@@ -26,6 +26,7 @@ source_set("model") {
+@@ -26,5 +26,6 @@ source_set("model") {
      "//ios/chrome/browser/cobrowse/model",
      "//ios/chrome/browser/collaboration/model",
      "//ios/chrome/browser/crash_report/model/breadcrumbs",
 +    "//ios/chrome/browser/curium:bootstrap",
-     "//ios/chrome/browser/credential_provider/model:buildflags",
      "//ios/chrome/browser/device_sharing/model",
      "//ios/chrome/browser/discover_feed/model:discover_feed_visibility_browser_agent",
 diff --git a/ios/chrome/browser/main/model/DEPS b/ios/chrome/browser/main/model/DEPS
@@ -3313,12 +3312,11 @@ diff --git a/ios/chrome/browser/main/model/browser_agent_util.mm b/ios/chrome/br
 index 355566a..0fb7a94 100644
 --- a/ios/chrome/browser/main/model/browser_agent_util.mm
 +++ b/ios/chrome/browser/main/model/browser_agent_util.mm
-@@ -17,6 +17,7 @@
+@@ -17,5 +17,6 @@
  #import "ios/chrome/browser/collaboration/model/collaboration_service_factory.h"
  #import "ios/chrome/browser/collaboration/model/data_sharing_browser_agent.h"
  #import "ios/chrome/browser/crash_report/model/breadcrumbs/breadcrumb_manager_browser_agent.h"
 +#import "ios/chrome/browser/curium/cr_ios_engine_bootstrap.h"
- #import "ios/chrome/browser/credential_provider/model/credential_provider_buildflags.h"
  #import "ios/chrome/browser/device_sharing/model/device_sharing_browser_agent.h"
  #import "ios/chrome/browser/device_sharing/model/device_sharing_manager_factory.h"
 @@ -283,6 +284,12 @@ void AttachBrowserAgentsForActiveBrowser(Browser* browser) {
@@ -3376,7 +3374,7 @@ index b15feb0..a587795 100644
 --- a/ios/chrome/browser/shared/coordinator/scene/DEPS
 +++ b/ios/chrome/browser/shared/coordinator/scene/DEPS
 @@ -8,6 +8,7 @@ include_rules = [
-   "+ios/chrome/browser/authentication/signin/fullscreen_promo/model",
+   "+ios/chrome/browser/authentication/signin/fullscreen_promo/public/features.h",
    "+ios/chrome/browser/authentication/ui_bundled",
    "+ios/chrome/browser/browser_view/ui_bundled/browser_view_controller.h",
 +  "+ios/chrome/browser/curium",
@@ -3528,7 +3526,7 @@ index 8472351..fb64c65 100644
  // Starts up a single chrome window and its UI.
  - (void)startUpChromeUI {
    TRACE_EVENT("ui", "-[SceneController startUpChromeUI]");
-@@ -1755,6 +1838,32 @@ - (void)setProfileState:(ProfileState*)profileState {
+@@ -478,6 +498,32 @@ - (void)performActionForShortcutItem:(UIApplicationShortcutItem*)shortcutItem
  }
  
  - (void)teardownUI {

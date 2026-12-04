@@ -562,10 +562,14 @@ index d0140d4a01cb3d3e6487c03ae7a82166b0363d75..0c0be8d7c74ec348e0e8159bc13e2c0d
  #include "ui/latency/latency_info.h"
  
  namespace input {
-@@ -617,10 +618,16 @@ void InputRouterImpl::SendMouseWheelEventForPinchImmediately(
+@@ -671,14 +672,20 @@ void InputRouterImpl::SendMouseWheelEventForPinchImmediately(
    // be used for notifying about synthetic wheel event.
+   auto weak_this = weak_ptr_factory_.GetWeakPtr();
    std::move(dispatch_callback)
        .Run(pinch_event, DispatchToRendererResult::kNotDispatched);
+   if (!weak_this) {
+     return;
+   }
 +  // The pinch keeps its native point for cc; content sees the wheel where
 +  // the page is drawn.
 +  MouseWheelEventWithLatencyInfo wheel_event(event);
@@ -2074,8 +2078,8 @@ index f7dbc4cc69b75dfa234348fba7672c6814ec1158..8c5499733197179ae2689f75d7d671ed
  #include "third_party/blink/renderer/core/fetch/fetch_later_util.h"
  #include "third_party/blink/renderer/core/fragment_directive/fragment_directive.h"
  #include "third_party/blink/renderer/core/fragment_directive/text_directive.h"
-@@ -163,6 +165,37 @@ void LogJavaScriptUrlHistogram(LocalDOMWindow* origin_window,
-   }
+@@ -182,6 +184,37 @@ bool IsSameOriginIgnoringFileCheck(const SecurityOrigin* a,
+   return false;
  }
  
 +#if BUILDFLAG(IS_IOS)

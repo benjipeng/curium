@@ -223,87 +223,131 @@ index d1ccf08a691341e5dccd9c3dfc75485aeb38ad16..aff5a86fa346563b542bba9a2acc787f
  
  - (BOOL)isEditable {
 diff --git a/ui/display/ios/screen_ios.mm b/ui/display/ios/screen_ios.mm
-index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a43d3185b6 100644
+index 4d4f22c..31b29d1 100644
 --- a/ui/display/ios/screen_ios.mm
 +++ b/ui/display/ios/screen_ios.mm
-@@ -24,8 +24,15 @@
- }  // namespace
- }  // namespace display
+@@ -4,9 +4,12 @@
  
+ #import <UIKit/UIKit.h>
+ 
++#include <utility>
++
+ #include "base/apple/foundation_util.h"
+ #include "base/check.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
+ #include "base/location.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/notimplemented.h"
+@@ -18,6 +21,130 @@
+ #include "ui/display/util/display_util.h"
+ #include "ui/gfx/native_ui_types.h"
+ 
++#if !BUILDFLAG(IS_IOS_TVOS) && !BUILDFLAG(IS_IOS_APP_EXTENSION)
 +namespace {
 +// [ios-blink-sideload] KVO context for UIWindowScene's effectiveGeometry.
 +void* kEffectiveGeometryContext = &kEffectiveGeometryContext;
 +}  // namespace
 +
- @interface ScreenObserver : NSObject {
-   raw_ptr<display::ScreenNotification, DanglingUntriaged> _notifier;
-+  // [ios-blink-sideload] The window scenes whose effectiveGeometry is observed.
++@interface ScreenEffectiveGeometryObserver : NSObject {
++  base::RepeatingClosure _callback;
 +  NSMutableSet<UIWindowScene*>* _observedScenes;
- }
- - (void)mainScreenChanged;
- @end
-@@ -46,11 +53,80 @@ - (instancetype)initWithNotifier:(display::ScreenNotification*)notifier {
-                       selector:@selector(mainScreenChanged)
-                           name:UIWindowDidBecomeKeyNotification
-                         object:nil];
-+#if !BUILDFLAG(IS_IOS_TVOS) && !BUILDFLAG(IS_IOS_APP_EXTENSION)
-+    // [ios-blink-sideload] The device's orientation changes before the
-+    // interface rotates, and the task posted for it ran before the scene had
-+    // its new size: the display kept the previous orientation's size until
-+    // the next rotation. Apple's way to follow rotations is to observe the
-+    // scene's effectiveGeometry.
++  id __strong _connectObserver;
++  id __strong _disconnectObserver;
++}
++- (instancetype)initWithCallback:(base::RepeatingClosure)callback;
++- (void)invalidate;
++@end
++
++@implementation ScreenEffectiveGeometryObserver
++
++- (instancetype)initWithCallback:(base::RepeatingClosure)callback {
++  if ((self = [super init])) {
++    _callback = std::move(callback);
 +    _observedScenes = [NSMutableSet set];
-+    [defaultCenter addObserver:self
-+                      selector:@selector(sceneWillConnect:)
-+                          name:UISceneWillConnectNotification
-+                        object:nil];
-+    [defaultCenter addObserver:self
-+                      selector:@selector(sceneDidDisconnect:)
-+                          name:UISceneDidDisconnectNotification
-+                        object:nil];
++    NSNotificationCenter* defaultCenter = NSNotificationCenter.defaultCenter;
++    __weak ScreenEffectiveGeometryObserver* weakSelf = self;
++    _connectObserver = [defaultCenter
++        addObserverForName:UISceneWillConnectNotification
++                    object:nil
++                     queue:nil
++                usingBlock:^(NSNotification* notification) {
++                  ScreenEffectiveGeometryObserver* strongSelf = weakSelf;
++                  if ([strongSelf observeScene:notification.object]) {
++                    [strongSelf notifyScreenChanged];
++                  }
++                }];
++    _disconnectObserver = [defaultCenter
++        addObserverForName:UISceneDidDisconnectNotification
++                    object:nil
++                     queue:nil
++                usingBlock:^(NSNotification* notification) {
++                  ScreenEffectiveGeometryObserver* strongSelf = weakSelf;
++                  if ([strongSelf stopObservingScene:notification.object]) {
++                    [strongSelf notifyScreenChanged];
++                  }
++                }];
 +    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
 +      [self observeScene:scene];
 +    }
-+#endif
-   }
- 
-   return self;
- }
- 
++  }
++  return self;
++}
++
 +- (void)dealloc {
-+  for (UIWindowScene* scene in _observedScenes) {
++  [self invalidate];
++}
++
++- (void)invalidate {
++  NSNotificationCenter* defaultCenter = NSNotificationCenter.defaultCenter;
++  if (_connectObserver) {
++    [defaultCenter removeObserver:_connectObserver];
++    _connectObserver = nil;
++  }
++  if (_disconnectObserver) {
++    [defaultCenter removeObserver:_disconnectObserver];
++    _disconnectObserver = nil;
++  }
++  for (UIWindowScene* scene in [_observedScenes copy]) {
 +    [scene removeObserver:self
 +               forKeyPath:@"effectiveGeometry"
 +                  context:kEffectiveGeometryContext];
 +  }
++  [_observedScenes removeAllObjects];
++  _callback.Reset();
 +}
 +
-+- (void)observeScene:(UIScene*)scene {
-+  UIWindowScene* windowScene = base::apple::ObjCCast<UIWindowScene>(scene);
++- (void)notifyScreenChanged {
++  if (_callback) {
++    _callback.Run();
++  }
++}
++
++- (BOOL)observeScene:(id)sceneObject {
++  UIWindowScene* windowScene =
++      base::apple::ObjCCast<UIWindowScene>(sceneObject);
 +  if (!windowScene || [_observedScenes containsObject:windowScene]) {
-+    return;
++    return NO;
 +  }
 +  [_observedScenes addObject:windowScene];
 +  [windowScene addObserver:self
 +                forKeyPath:@"effectiveGeometry"
 +                   options:0
 +                   context:kEffectiveGeometryContext];
++  return YES;
 +}
 +
-+- (void)sceneWillConnect:(NSNotification*)notification {
-+  [self observeScene:notification.object];
-+}
-+
-+- (void)sceneDidDisconnect:(NSNotification*)notification {
++- (BOOL)stopObservingScene:(id)sceneObject {
 +  UIWindowScene* windowScene =
-+      base::apple::ObjCCast<UIWindowScene>(notification.object);
++      base::apple::ObjCCast<UIWindowScene>(sceneObject);
 +  if (!windowScene || ![_observedScenes containsObject:windowScene]) {
-+    return;
++    return NO;
 +  }
 +  [windowScene removeObserver:self
 +                   forKeyPath:@"effectiveGeometry"
 +                      context:kEffectiveGeometryContext];
 +  [_observedScenes removeObject:windowScene];
++  return YES;
 +}
 +
 +- (void)observeValueForKeyPath:(NSString*)keyPath
@@ -311,7 +355,7 @@ index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a4
 +                        change:(NSDictionary*)change
 +                       context:(void*)context {
 +  if (context == kEffectiveGeometryContext) {
-+    [self mainScreenChanged];
++    [self notifyScreenChanged];
 +    return;
 +  }
 +  [super observeValueForKeyPath:keyPath
@@ -320,10 +364,13 @@ index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a4
 +                        context:context];
 +}
 +
- - (void)mainScreenChanged {
-   if (!base::SingleThreadTaskRunner::HasCurrentDefault()) {
-     return;
-@@ -85,6 +161,32 @@ - (void)mainScreenChanged {
++@end
++#endif  // !BUILDFLAG(IS_IOS_TVOS) && !BUILDFLAG(IS_IOS_APP_EXTENSION)
++
+ namespace display {
+ namespace {
+ 
+@@ -39,6 +154,32 @@
  #endif
  }
  
@@ -353,10 +400,65 @@ index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a4
 +}
 +#endif  // !BUILDFLAG(IS_IOS_TVOS)
 +
- class ScreenIos : public ScreenBase, public ScreenNotification {
+ class ScreenIos : public ScreenBase {
   public:
    ScreenIos() {
-@@ -101,8 +203,61 @@ void ScreenChanged() override {
+@@ -66,6 +207,16 @@
+                                     object:nil
+                                      queue:nil
+                                 usingBlock:update_block];
++#if !BUILDFLAG(IS_IOS_TVOS) && !BUILDFLAG(IS_IOS_APP_EXTENSION)
++    // [ios-blink-sideload] The device's orientation changes before the
++    // interface rotates, and the task posted for it ran before the scene had
++    // its new size: the display kept the previous orientation's size until
++    // the next rotation. Apple's way to follow rotations is to observe the
++    // scene's effectiveGeometry.
++    geometry_observer_ = [[ScreenEffectiveGeometryObserver alloc]
++        initWithCallback:base::BindRepeating(&ScreenIos::ScheduleScreenChanged,
++                                             weak_this)];
++#endif
+     ScreenChanged();
+   }
+ 
+@@ -78,6 +229,10 @@
+     [default_center removeObserver:orientation_observer_];
+ #endif
+     [default_center removeObserver:window_key_observer_];
++#if !BUILDFLAG(IS_IOS_TVOS) && !BUILDFLAG(IS_IOS_APP_EXTENSION)
++    [geometry_observer_ invalidate];
++    geometry_observer_ = nil;
++#endif
+   }
+ 
+   gfx::Point GetCursorScreenPoint() override {
+@@ -100,14 +255,87 @@ int GetNumDisplays() const override {
+   }
+ 
+  private:
++#if !BUILDFLAG(IS_IOS_TVOS) && !BUILDFLAG(IS_IOS_APP_EXTENSION)
++  void ScheduleScreenChanged() {
++    if (!base::SingleThreadTaskRunner::HasCurrentDefault()) {
++      return;
++    }
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&ScreenIos::ScreenChanged, weak_factory_.GetWeakPtr()));
++  }
++#endif
++
+   void ScreenChanged() {
+-    UIScreen* screen = GetAllActiveScreens().firstObject;
++    UIScreen* screen = nil;
++#if !BUILDFLAG(IS_IOS_TVOS)
++    UIWindowScene* window_scene = GetActiveWindowScene();
++    if (window_scene) {
++      screen = window_scene.screen;
++    }
++#endif
++    if (!screen) {
++      screen = GetAllActiveScreens().firstObject;
++    }
+     if (!screen) {
        return;
      }
  
@@ -368,7 +470,7 @@ index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a4
 +    // bounds: they change at different times during a rotation (the page was
 +    // told "portrait-secondary" with portrait bounds in landscape), and the
 +    // device may face a way the interface doesn't turn to.
-+    if (UIWindowScene* window_scene = GetActiveWindowScene()) {
++    if (window_scene) {
 +      UIInterfaceOrientation orientation =
 +          window_scene.effectiveGeometry.interfaceOrientation;
 +      switch (orientation) {
@@ -419,7 +521,7 @@ index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a4
      CGFloat scale = [screen scale];
  
      if (Display::HasForceDeviceScaleFactor()) {
-@@ -111,24 +266,6 @@ void ScreenChanged() override {
+@@ -116,24 +344,6 @@ void ScreenChanged() {
      display.set_device_scale_factor(scale);
  
  #if !BUILDFLAG(IS_IOS_TVOS)
@@ -444,6 +546,30 @@ index ab9f46a5e07f06d6437c9d85fb6431b1116cf624..e142c002e08c3fe9bdc6bf557aab56a4
      display.set_rotation(rotation);
      display.set_touch_support(Display::TouchSupport::AVAILABLE);
      display.set_accelerometer_support(Display::AccelerometerSupport::AVAILABLE);
--- 
-2.54.0 (Apple Git-157)
-
+@@ -145,6 +355,9 @@ void ScreenChanged() {
+ 
+ #if !BUILDFLAG(IS_IOS_TVOS)
+   id __strong orientation_observer_;
++#if !BUILDFLAG(IS_IOS_APP_EXTENSION)
++  ScreenEffectiveGeometryObserver* __strong geometry_observer_;
++#endif
+ #endif
+   id __strong window_key_observer_;
+   base::WeakPtrFactory<ScreenIos> weak_factory_{this};
+@@ -165,7 +386,15 @@ float GetInternalDisplayDeviceScaleFactor() {
+ #if BUILDFLAG(IS_IOS_APP_EXTENSION)
+   return 1.0f;
+ #else
+-  UIScreen* screen = GetAllActiveScreens().firstObject;
++  UIScreen* screen = nil;
++#if !BUILDFLAG(IS_IOS_TVOS)
++  if (UIWindowScene* window_scene = GetActiveWindowScene()) {
++    screen = window_scene.screen;
++  }
++#endif
++  if (!screen) {
++    screen = GetAllActiveScreens().firstObject;
++  }
+   return screen ? screen.scale : 1.0f;
+ #endif
+ }
