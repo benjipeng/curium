@@ -103,3 +103,4 @@
 0113-ios-curium-zero-restart-profile-hotswap.patch
 0114-ios-curium-network-fetch-bridge-and-download-headers.patch
 0115-ios-curium-stealth-locale-pip-and-tab-discard.patch
+0116-ios-curium-stub-lottie-provider.patch

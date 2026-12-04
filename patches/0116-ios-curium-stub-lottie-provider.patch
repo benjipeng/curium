@@ -1,0 +1,150 @@
+diff --git a/ios/chrome/browser/providers/lottie/BUILD.gn b/ios/chrome/browser/providers/lottie/BUILD.gn
+index b768fe2..f7e2104 100644
+--- a/ios/chrome/browser/providers/lottie/BUILD.gn
++++ b/ios/chrome/browser/providers/lottie/BUILD.gn
+@@ -2,28 +2,10 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
+-import("//build/config/apple/swift_source_set.gni")
+-import("//build/config/ios/ios_sdk.gni")
+-
+-if (target_environment != "catalyst") {
+-  swift_source_set("ChromiumLottieAnimation") {
+-    visibility = [ ":*" ]
+-    sources = [ "ChromiumLottieAnimation.swift" ]
+-    deps = [
+-      "//ios/third_party/lottie:lottie+bundle",
+-      "//ios/third_party/lottie:lottie+link",
+-    ]
+-  }
+-}
+-
+ source_set("chromium_lottie_animation") {
+   sources = [ "chromium_lottie_animation.mm" ]
+   deps = [
+     "//base",
+     "//ios/public/provider/chrome/browser/lottie:lottie_animation_api",
+   ]
+-
+-  if (target_environment != "catalyst") {
+-    deps += [ ":ChromiumLottieAnimation" ]
+-  }
+ }
+diff --git a/ios/chrome/browser/providers/lottie/chromium_lottie_animation.mm b/ios/chrome/browser/providers/lottie/chromium_lottie_animation.mm
+index ab6f32e..e4bf6d4 100644
+--- a/ios/chrome/browser/providers/lottie/chromium_lottie_animation.mm
++++ b/ios/chrome/browser/providers/lottie/chromium_lottie_animation.mm
+@@ -2,23 +2,14 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#import "base/apple/bundle_locations.h"
+-#import "base/check.h"
+-#import "build/build_config.h"
+ #import "ios/public/provider/chrome/browser/lottie/lottie_animation_api.h"
+ #import "ios/public/provider/chrome/browser/lottie/lottie_animation_configuration.h"
+ 
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-#import "ios/chrome/browser/providers/lottie/ChromiumLottieAnimation.h"
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+-
+-// Wrapper around ChromiumLottieAnimation that implements LottieAnimation.
++// Curium's headless Blink shell does not display Chrome's onboarding/promo
++// Lottie animations. Stub the provider so Lottie.framework (migrated to an
++// ios_swift_framework_bundle in Chromium M160) is neither built nor embedded.
+ @interface ChromiumLottieAnimationWrapper : NSObject <LottieAnimation>
+ 
+-// Instantiates a ChromiumLottieAnimation with the given configuration.
+-//
+-// @param config The LottieAnimation configuration parameters to use.
+-// @return An instance of ChromiumLottieAnimation.
+ - (instancetype)initWithConfig:(LottieAnimationConfiguration*)config
+     NS_DESIGNATED_INITIALIZER;
+ - (instancetype)init NS_UNAVAILABLE;
+@@ -26,79 +17,42 @@ - (instancetype)init NS_UNAVAILABLE;
+ @end
+ 
+ @implementation ChromiumLottieAnimationWrapper {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  ChromiumLottieAnimation* _wrapped;
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
++  UIView* _animationView;
+ }
+ 
+ - (instancetype)initWithConfig:(LottieAnimationConfiguration*)config {
+-  if ((self = [super init])) {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-    DCHECK(config);
+-    DCHECK(config.animationName);
+-
+-    _wrapped = [[ChromiumLottieAnimation alloc]
+-        initWithAnimationName:config.animationName
+-                       bundle:config.bundle
+-           forceUseMainThread:config.forceUseMainThread];
+-    _wrapped.shouldLoop = config.shouldLoop;
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+-  }
+-  return self;
++  return [super init];
+ }
+ 
+ - (void)play {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  [_wrapped play];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (void)stop {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  [_wrapped stop];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (void)pause {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  [_wrapped pause];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (void)setColorValue:(UIColor*)color forKeypath:(NSString*)keypath {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  [_wrapped setColorValue:color forKeypath:keypath];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (void)setGradientValue:(NSArray<UIColor*>*)colors
+               forKeypath:(NSString*)keypath {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  [_wrapped setGradientValue:colors forKeypath:keypath];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (void)setDictionaryTextProvider:
+     (NSDictionary<NSString*, NSString*>*)dictionary {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  [_wrapped setDictionaryTextProvider:dictionary];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (BOOL)isAnimationPlaying {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  return _wrapped.isPlaying;
+-#else
+   return NO;
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
+ }
+ 
+ - (UIView*)animationView {
+-#if !BUILDFLAG(IS_IOS_MACCATALYST)
+-  return _wrapped.animationView;
+-#else
+-  return [[UIView alloc] initWithFrame:CGRectZero];
+-#endif  // BUILDFLAG(IS_IOS_MACCATALYST)
++  if (!_animationView) {
++    _animationView = [[UIView alloc] initWithFrame:CGRectZero];
++  }
++  return _animationView;
+ }
+ 
+ @end
