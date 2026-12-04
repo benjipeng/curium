@@ -157,7 +157,7 @@ index 9b87acfafa105e08c7a03a079216acbf96b489d3..ef54d737ef2633cc5f33f76eabe2861a
 +      const scoped_refptr<value_store::ValueStoreFactory>& factory,
 +      extensions::SettingsChangedCallback observer,
 +      std::map<extensions::settings_namespace::Namespace,
-+               raw_ptr<extensions::ValueStoreCache, CtnExperimental>>* caches)
++               raw_ptr<extensions::ValueStoreCache, DanglingUntriaged>>* caches)
 +      override {
 +    // iOS keeps this namespace on-device, independent of account sync.
 +    (*caches)[extensions::settings_namespace::SYNC] =

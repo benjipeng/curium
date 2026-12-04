@@ -448,13 +448,14 @@ new file mode 100644
 index 0000000..8eb471e
 --- /dev/null
 +++ b/ios/web/content/init/extensions/ios_extensions_api_provider.cc
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,52 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "ios/web/content/init/extensions/ios_extensions_api_provider.h"
 +
++#include "extensions/common/features/feature_provider.h"
 +#include "ios/web/content/init/extensions/generated_schemas.h"
 +#include "ios/web/content/init/extensions/ios_api_features.h"
 +
@@ -463,19 +464,25 @@ index 0000000..8eb471e
 +IOSExtensionsAPIProvider::IOSExtensionsAPIProvider() = default;
 +IOSExtensionsAPIProvider::~IOSExtensionsAPIProvider() = default;
 +
-+void IOSExtensionsAPIProvider::AddAPIFeatures(
-+    extensions::FeatureProvider* provider) {
-+  extensions::AddIOSAPIFeatures(provider);
++extensions::StaticFeatureTable IOSExtensionsAPIProvider::GetAPIFeatures()
++    const {
++  return extensions::AddIOSAPIFeatures();
 +}
 +
-+void IOSExtensionsAPIProvider::AddManifestFeatures(
-+    extensions::FeatureProvider* provider) {}
++extensions::StaticFeatureTable IOSExtensionsAPIProvider::GetManifestFeatures()
++    const {
++  return {};
++}
 +
-+void IOSExtensionsAPIProvider::AddPermissionFeatures(
-+    extensions::FeatureProvider* provider) {}
++extensions::StaticFeatureTable IOSExtensionsAPIProvider::GetPermissionFeatures()
++    const {
++  return {};
++}
 +
-+void IOSExtensionsAPIProvider::AddBehaviorFeatures(
-+    extensions::FeatureProvider* provider) {}
++extensions::StaticFeatureTable IOSExtensionsAPIProvider::GetBehaviorFeatures()
++    const {
++  return {};
++}
 +
 +void IOSExtensionsAPIProvider::AddAPIJSONSources(
 +    extensions::JSONFeatureProviderSource* json_source) {}
@@ -525,10 +532,10 @@ index 0000000..5b848cf
 +  ~IOSExtensionsAPIProvider() override;
 +
 +  // extensions::ExtensionsAPIProvider:
-+  void AddAPIFeatures(extensions::FeatureProvider* provider) override;
-+  void AddManifestFeatures(extensions::FeatureProvider* provider) override;
-+  void AddPermissionFeatures(extensions::FeatureProvider* provider) override;
-+  void AddBehaviorFeatures(extensions::FeatureProvider* provider) override;
++  extensions::StaticFeatureTable GetAPIFeatures() const override;
++  extensions::StaticFeatureTable GetManifestFeatures() const override;
++  extensions::StaticFeatureTable GetPermissionFeatures() const override;
++  extensions::StaticFeatureTable GetBehaviorFeatures() const override;
 +  void AddAPIJSONSources(
 +      extensions::JSONFeatureProviderSource* json_source) override;
 +  bool IsAPISchemaGenerated(const std::string& name) override;
