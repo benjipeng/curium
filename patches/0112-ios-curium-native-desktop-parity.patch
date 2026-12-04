@@ -1234,7 +1234,7 @@ new file mode 100644
 index 0000000..64e55c3
 --- /dev/null
 +++ b/third_party/blink/public/common/curium/curium_desktop_parity.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,69 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1242,6 +1242,7 @@ index 0000000..64e55c3
 +#ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_CURIUM_CURIUM_DESKTOP_PARITY_H_
 +#define THIRD_PARTY_BLINK_PUBLIC_COMMON_CURIUM_CURIUM_DESKTOP_PARITY_H_
 +
++#include <cstdint>
 +#include <string>
 +#include <string_view>
 +#include <vector>
@@ -1251,6 +1252,12 @@ index 0000000..64e55c3
 +#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 +
 +namespace blink::curium {
++
++// Desktop macOS Apple Silicon Chrome 64-bit V8 pointer-compression heap ceiling
++// (4,294,705,152 bytes). Applied per-window in Blink MemoryInfo so iOS
++// single-process V8 retains its RAM-scaled GC ceiling while desktop profiles
++// stay free of low-RAM and single-process quantization tells.
++inline constexpr uint64_t kDesktopMacJSHeapSizeLimitBytes = 4294705152ULL;
 +
 +struct BLINK_COMMON_EXPORT MacVoiceEntry {
 +  const char* name;
@@ -1297,6 +1304,97 @@ index 0000000..64e55c3
 +}  // namespace blink::curium
 +
 +#endif  // THIRD_PARTY_BLINK_PUBLIC_COMMON_CURIUM_CURIUM_DESKTOP_PARITY_H_
+diff --git a/third_party/blink/renderer/core/inspector/main_thread_debugger.cc b/third_party/blink/renderer/core/inspector/main_thread_debugger.cc
+--- a/third_party/blink/renderer/core/inspector/main_thread_debugger.cc
++++ b/third_party/blink/renderer/core/inspector/main_thread_debugger.cc
+@@ -34,6 +34,10 @@
+ 
+ #include "base/synchronization/lock.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_IOS)
++#include "third_party/blink/public/common/curium/curium_desktop_parity.h"
++#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
++#endif
+ #include "third_party/blink/renderer/bindings/core/v8/binding_security.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+@@ -364,9 +368,22 @@ v8::MaybeLocal<v8::Value> MainThreadDebugger::memoryInfo(
+     v8::Isolate* isolate,
+     v8::Local<v8::Context> context) {
+   DCHECK(ToLocalDOMWindow(context));
++  auto* memory_info =
++      MakeGarbageCollected<MemoryInfo>(MemoryInfo::Precision::kBucketized);
++#if BUILDFLAG(IS_IOS)
++  if (LocalDOMWindow* window = ToLocalDOMWindow(context);
++      window && window->GetFrame() &&
++      curium::IsDesktopMacParityActive(window->GetUserAgentMetadata())) {
++    const size_t desktop_limit =
++        static_cast<size_t>(curium::kDesktopMacJSHeapSizeLimitBytes);
++    memory_info->SetCuriumJSHeapSizeLimit(
++        RuntimeEnabledFeatures::PreciseMemoryInfoEnabled()
++            ? desktop_limit
++            : QuantizeMemorySize(desktop_limit));
++  }
++#endif
+   return ToV8Traits<MemoryInfo>::ToV8(
+-      ScriptState::From(isolate, context),
+-      MakeGarbageCollected<MemoryInfo>(MemoryInfo::Precision::kBucketized));
++      ScriptState::From(isolate, context), memory_info);
+ }
+ 
+ void MainThreadDebugger::installAdditionalCommandLineAPI(
+diff --git a/third_party/blink/renderer/core/timing/memory_info.h b/third_party/blink/renderer/core/timing/memory_info.h
+--- a/third_party/blink/renderer/core/timing/memory_info.h
++++ b/third_party/blink/renderer/core/timing/memory_info.h
+@@ -32,6 +32,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_CORE_TIMING_MEMORY_INFO_H_
+ 
+ #include "base/gtest_prod_util.h"
++#include "build/build_config.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+@@ -65,6 +66,11 @@ class CORE_EXPORT MemoryInfo final : public ScriptWrappable {
+   uint64_t totalJSHeapSize() const { return info_.total_js_heap_size; }
+   uint64_t usedJSHeapSize() const { return info_.used_js_heap_size; }
+   uint64_t jsHeapSizeLimit() const { return info_.js_heap_size_limit; }
++#if BUILDFLAG(IS_IOS)
++  void SetCuriumJSHeapSizeLimit(size_t limit) {
++    info_.js_heap_size_limit = limit;
++  }
++#endif
+ 
+  private:
+   FRIEND_TEST_ALL_PREFIXES(MemoryInfoTest, Bucketized);
+diff --git a/third_party/blink/renderer/core/timing/window_performance.cc b/third_party/blink/renderer/core/timing/window_performance.cc
+--- a/third_party/blink/renderer/core/timing/window_performance.cc
++++ b/third_party/blink/renderer/core/timing/window_performance.cc
+@@ -46,6 +46,10 @@
+ #include "base/trace_event/common/trace_event_common.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/trace_event/trace_id_helper.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_IOS)
++#include "third_party/blink/public/common/curium/curium_desktop_parity.h"
++#endif
+ #include "cc/base/features.h"
+ #include "components/viz/common/frame_timing_details.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+@@ -367,6 +371,14 @@ MemoryInfo* WindowPerformance::memory(ScriptState* script_state) const {
+   auto* memory_info = MakeGarbageCollected<MemoryInfo>(
+       is_locked_to_site ? MemoryInfo::Precision::kPrecise
+                         : MemoryInfo::Precision::kBucketized);
++#if BUILDFLAG(IS_IOS)
++  if (LocalDOMWindow* window = DomWindow();
++      window && window->GetFrame() &&
++      curium::IsDesktopMacParityActive(window->GetUserAgentMetadata())) {
++    memory_info->SetCuriumJSHeapSizeLimit(
++        static_cast<size_t>(curium::kDesktopMacJSHeapSizeLimitBytes));
++  }
++#endif
+   // Record Web Memory UKM.
+   const uint64_t kBytesInKB = 1024;
+   auto* execution_context = ExecutionContext::From(script_state);
 diff --git a/third_party/blink/renderer/modules/ai/on_device_translation/language_detector.cc b/third_party/blink/renderer/modules/ai/on_device_translation/language_detector.cc
 index fd5fe7a..f26d60a 100644
 --- a/third_party/blink/renderer/modules/ai/on_device_translation/language_detector.cc

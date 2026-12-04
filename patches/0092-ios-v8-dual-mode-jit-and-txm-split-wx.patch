@@ -567,7 +567,23 @@ index 09ed823..3d404e8 100644
  #include "src/codegen/assembler.h"
  #include "src/codegen/flush-instruction-cache.h"
  #include "src/debug/debug.h"
-@@ -599,7 +600,9 @@ void Assembler::set_target_address_at(Address pc, Address constant_pool,
+@@ -546,11 +547,13 @@ void Assembler::set_embedded_object_index_referenced_from(
+     Address pc, EmbeddedObjectIndex data) {
+   Instruction* instr = reinterpret_cast<Instruction*>(pc);
++  const Address target_addr =
++      base::IOSJitMemory::ToWritable(target_pointer_address_at(pc));
+   if (instr->IsLdrLiteralX()) {
+-    Memory<EmbeddedObjectIndex>(target_pointer_address_at(pc)) = data;
++    Memory<EmbeddedObjectIndex>(target_addr) = data;
+   } else {
+     DCHECK(instr->IsLdrLiteralW());
+     DCHECK(is_uint32(data));
+-    WriteUnalignedValue<uint32_t>(target_pointer_address_at(pc),
++    WriteUnalignedValue<uint32_t>(target_addr,
+                                   static_cast<uint32_t>(data));
+   }
+ }
+@@ -599,7 +602,9 @@ void Assembler::set_target_address_at(Address pc, Address constant_pool,
        jit_allocation->WriteUnalignedValue<Address>(
            target_pointer_address_at(pc), target);
      } else {
@@ -578,7 +594,7 @@ index 09ed823..3d404e8 100644
      }
      // Intuitively, we would think it is necessary to always flush the
      // instruction cache after patching a target address in the code. However,
-@@ -629,7 +632,8 @@ void Assembler::set_target_compressed_address_at(
+@@ -629,6 +634,7 @@ void Assembler::set_target_compressed_address_at(
    if (jit_allocation) {
      jit_allocation->WriteValue(target_pointer_address_at(pc), target);
    } else {
@@ -586,6 +602,18 @@ index 09ed823..3d404e8 100644
 +    Memory<Tagged_t>(
 +        base::IOSJitMemory::ToWritable(target_pointer_address_at(pc))) = target;
    }
+ }
+@@ -799,9 +805,11 @@ void Assembler::set_uint32_constant_at(Address pc, Address constant_pool,
+   if (jit_allocation) {
+     jit_allocation->WriteUnalignedValue<uint32_t>(target_pointer_address_at(pc),
+                                                   new_constant);
+   } else {
+-    WriteUnalignedValue<uint32_t>(target_pointer_address_at(pc), new_constant);
++    WriteUnalignedValue<uint32_t>(
++        base::IOSJitMemory::ToWritable(target_pointer_address_at(pc)),
++        new_constant);
+   }
+   // Icache flushing not needed for Ldr via the constant pool.
  }
  
 diff --git a/v8/src/codegen/arm64/instructions-arm64.cc b/v8/src/codegen/arm64/instructions-arm64.cc
@@ -967,7 +995,19 @@ index e6afb23..b285e16 100644
  #include "src/common/globals.h"
  #include "src/execution/isolate.h"
  #include "src/flags/flags.h"
-@@ -457,7 +458,8 @@ NormalPage* MemoryAllocator::AllocatePage(
+@@ -224,9 +225,10 @@ std::optional<MemoryAllocator::MemoryChunkAllocationResult>
+   if (heap::ShouldZapGarbage()) {
+     if (executable == EXECUTABLE) {
+       CodePageMemoryModificationScopeForDebugging memory_write_scope(
+           isolate_->heap(), &reservation,
+           base::AddressRegion(base, chunk_size));
+-      heap::ZapBlock(base, chunk_size, kZapValue);
++      heap::ZapBlock(base::IOSJitMemory::ToWritable(base), chunk_size,
++                     kZapValue);
+     } else {
+       DCHECK_EQ(executable, NOT_EXECUTABLE);
+       // Zap both page header and object area at once. No guard page in-between.
+@@ -457,7 +459,8 @@ NormalPage* MemoryAllocator::AllocatePage(
        &trusted_flags);
    if (executable) {
      RwxMemoryWriteScope scope("Initialize a new MemoryChunk.");

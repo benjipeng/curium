@@ -2,11 +2,14 @@
 #import "CuriumHookSupport.h"
 #import <TargetConditionals.h>
 #import <dlfcn.h>
+#import <errno.h>
+#import <limits.h>
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <os/log.h>
 #import <os/proc.h>
+#import <stdlib.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
 #import <UIKit/UIKit.h>
@@ -16,6 +19,8 @@ extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 static const unsigned int kCuriumCsOpsStatus = 0;
 static const uint32_t kCuriumCsDebugged = 0x10000000u;
 static const size_t kCuriumDefaultJitPoolBytes = 64ULL * 1024ULL * 1024ULL;
+static const size_t kCuriumMinJitPoolMB = 64;
+static const size_t kCuriumMaxJitPoolMB = 256;
 
 static os_unfair_lock gCuriumHookStatusLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<NSDictionary<NSString *, NSString *> *> *gCuriumHookStatuses = nil;
@@ -218,27 +223,6 @@ static BOOL CuriumMergeListSwitch(NSMutableArray<NSString *> *args, NSString *na
     return YES;
 }
 
-// Checks whether the effective (last) `--name=...` switch already contains |needle|.
-static BOOL CuriumHasSwitchValueToken(NSArray<NSString *> *args,
-                                      NSString *name,
-                                      NSString *needle) {
-    NSString *prefix = [name stringByAppendingString:@"="];
-    for (NSUInteger i = args.count; i-- > 0;) {
-        NSString *arg = args[i];
-        if ([arg hasPrefix:prefix]) {
-            NSString *value = [arg substringFromIndex:prefix.length];
-            return [value rangeOfString:needle].location != NSNotFound;
-        }
-        if ([arg isEqualToString:name]) {
-            if (i + 1 < args.count) {
-                return [args[i + 1] rangeOfString:needle].location != NSNotFound;
-            }
-            return NO;
-        }
-    }
-    return NO;
-}
-
 // Builds the engine's command line once. Inputs from NSBundle and NSUserDefaults
 // are read BEFORE swizzling -[NSProcessInfo arguments] so initializing Foundation's
 // NSArgumentDomain can never re-enter a dispatch_once lock on the main thread.
@@ -304,10 +288,6 @@ static NSArray<NSString *> *CuriumBuildArguments(NSArray<NSString *> *base,
         // Mac Retina displays use "extended-srgb" (Display-P3 + HDR).
         changed |= CuriumSetDefaultSwitchValue(args, @"--force-color-profile",
                                                forceSRGBColorProfile ? @"srgb" : @"extended-srgb");
-        // Raise V8 old-space limit to ~2.2 GiB desktop Chrome bucket unless already specified.
-        if (!CuriumHasSwitchValueToken(args, @"--js-flags", @"--max-old-space-size=")) {
-            changed |= CuriumMergeListSwitch(args, @"--js-flags", @" ", @"--max-old-space-size=2048");
-        }
     }
 
     if (enableDesktopKeyboardAPI) {
@@ -453,6 +433,52 @@ static void CuriumQueryDebuggerState(uint32_t *csFlagsOut, BOOL *csDebuggedOut, 
     if (tracedOut) *tracedOut = traced;
 }
 
+// Resolves `--curium-jit-pool-mb=N` from the augmented launch arguments using
+// Chromium CommandLine + base::StringToInt rules and the same [64, 256] MiB
+// bounds as patch 0001 so pre-ChromeMain preparation and AppendSideloadSwitches
+// share one pool-size source of truth.
+static size_t CuriumResolveRequestedJitPoolBytes(NSArray<NSString *> *_Nullable args) {
+    NSString *rawValue = nil;
+    NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    for (NSUInteger i = 1; i < args.count; i++) {
+        NSString *arg = [args[i] stringByTrimmingCharactersInSet:whitespace];
+        if ([arg isEqualToString:@"--"]) {
+            break;
+        }
+        if ([arg hasPrefix:@"--curium-jit-pool-mb="]) {
+            rawValue = [arg substringFromIndex:sizeof("--curium-jit-pool-mb=") - 1];
+        } else if ([arg hasPrefix:@"-curium-jit-pool-mb="]) {
+            rawValue = [arg substringFromIndex:sizeof("-curium-jit-pool-mb=") - 1];
+        } else if ([arg isEqualToString:@"--curium-jit-pool-mb"] ||
+                   [arg isEqualToString:@"-curium-jit-pool-mb"]) {
+            rawValue = @"";
+        }
+    }
+    if (rawValue.length == 0) {
+        return kCuriumDefaultJitPoolBytes;
+    }
+    const char *cstr = rawValue.UTF8String;
+    if (!cstr || *cstr == '\0') {
+        return kCuriumDefaultJitPoolBytes;
+    }
+    // Reject leading whitespace to match base::StringToInt().
+    const char *digits = (cstr[0] == '+' || cstr[0] == '-') ? cstr + 1 : cstr;
+    if (digits[0] < '0' || digits[0] > '9') {
+        return kCuriumDefaultJitPoolBytes;
+    }
+    char *end = NULL;
+    errno = 0;
+    long parsed = strtol(cstr, &end, 10);
+    if (errno == ERANGE || end == cstr || (end && *end != '\0') ||
+        parsed < INT_MIN || parsed > INT_MAX) {
+        return kCuriumDefaultJitPoolBytes;
+    }
+    size_t poolMB = (parsed < (long)kCuriumMinJitPoolMB)
+        ? kCuriumMinJitPoolMB
+        : (parsed > (long)kCuriumMaxJitPoolMB ? kCuriumMaxJitPoolMB : (size_t)parsed);
+    return poolMB * 1024ULL * 1024ULL;
+}
+
 // Prepares V8's iOS JIT memory before ChromeMain installs Crashpad exception
 // handlers or spawns threads. IOSJitMemory::Initialize is idempotent, so
 // AppendSideloadSwitches reuses the resulting mode when RunContentProcess runs.
@@ -471,11 +497,15 @@ static void CuriumPrepareEarlyV8Jit(NSString *_Nullable jitPref) {
         return;
     }
 
+    const size_t poolBytes = CuriumResolveRequestedJitPoolBytes(gCuriumAugmentedArguments);
+    const size_t poolMB = poolBytes / (1024ULL * 1024ULL);
+
 #if TARGET_OS_SIMULATOR
-    int mode = prepareFn(kCuriumDefaultJitPoolBytes, 0);
+    int mode = prepareFn(poolBytes, 0);
     CuriumRecordHookStatus(@"V8 JIT Probe",
                            mode != 0 ? @"active" : @"skipped",
-                           [NSString stringWithFormat:@"Simulator mode=%d", mode]);
+                           [NSString stringWithFormat:@"Simulator mode=%d pool=%zuMB",
+                            mode, poolMB]);
 #else
     BOOL inLiveContainer = getenv("LC_HOME_PATH") != NULL;
     BOOL allowTxm = inLiveContainer || [jitPref isEqualToString:@"forceJIT"];
@@ -492,19 +522,19 @@ static void CuriumPrepareEarlyV8Jit(NSString *_Nullable jitPref) {
     }
 
     if (csDebugged && traced) {
-        int mode = prepareFn(kCuriumDefaultJitPoolBytes, 1);
+        int mode = prepareFn(poolBytes, 1);
         uint32_t csFlagsAfter = 0;
         BOOL csDebuggedAfter = NO;
         BOOL tracedAfter = NO;
         CuriumQueryDebuggerState(&csFlagsAfter, &csDebuggedAfter, &tracedAfter);
         if (mode != 0) {
             CuriumRecordHookStatus(@"V8 JIT Probe", @"active",
-                                   [NSString stringWithFormat:@"TXM ready pre-ChromeMain (mode=%d, traced 1->%d)",
-                                    mode, tracedAfter ? 1 : 0]);
+                                   [NSString stringWithFormat:@"TXM ready pre-ChromeMain (mode=%d, pool=%zuMB, traced 1->%d)",
+                                    mode, poolMB, tracedAfter ? 1 : 0]);
         } else {
             CuriumRecordHookStatus(@"V8 JIT Probe", @"failed",
-                                   [NSString stringWithFormat:@"TXM probe returned 0 (cs=1, traced 1->%d, csFlags=0x%08x)",
-                                    tracedAfter ? 1 : 0, csFlags]);
+                                   [NSString stringWithFormat:@"TXM probe returned 0 (cs=1, pool=%zuMB, traced 1->%d, csFlags=0x%08x)",
+                                    poolMB, tracedAfter ? 1 : 0, csFlags]);
         }
         return;
     }
