@@ -8,8 +8,8 @@ the pinned engine first, translate to `patches/` once proven.
 ## Pinned
 
 - **Repository:** `benjipeng/curium` (single branch `main`).
-- **Kernel:** `Kernel 44` (`Kernel.lock` → commit `3139702`, CI run `45489802926`, artifact `14971351535`, IPA SHA-256 `1f590eaca9e7913159463c332959033127a9ca0e868bf332380b46001fefd649`, Chromium `160.0.8171.0`), patches `0001`–`0115` (109 active patches), `EngineContract` v4, incremental GHCR anchor index `stage-cache:index-2f01f813d23787a206ff` (run `45523774592`).
-- **App Release:** `curium-v0.1.21-b34` (`Curium 0.1.21`, build `34`, `sdk 27.2`).
+- **Kernel:** `Kernel 45` (`Kernel.lock` → branch `feat/m160-beta-trim` commit `b1559f4`, CI run `47452500564`, artifact `15903119476`, IPA SHA-256 `6eac0a0ff59fbec67c9ededfcc98a360c1f6e816f54a4f7c94e78fd75c263531`, Chromium `160.0.8195.7`), patches `0001`–`0116` (105 active patches, Lottie dropped), `EngineContract` v4.
+- **App Release:** `0.1.21` build `35` (`Curium-0.1.21-b35-arm64.ipa`, `sdk 27.2`, verified on `iphone_duo_27_2` Simulator and physical `ac_duo`; prior GitHub Release tag `curium-v0.1.21-b34`).
 
 ## Open Work
 
