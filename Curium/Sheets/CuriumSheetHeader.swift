@@ -144,6 +144,7 @@ struct CuriumSettingsSheet: View {
     }
 
     private var fingerprintStore: CuriumFingerprintStore { CuriumFingerprintStore.shared }
+    private var darkModeStore: CuriumDarkModeStore { CuriumDarkModeStore.shared }
     private var folderManager: CuriumDownloadsFolderManager { CuriumDownloadsFolderManager.shared }
 
     private var activeV8RuntimeLabel: String {
@@ -210,6 +211,80 @@ struct CuriumSettingsSheet: View {
                     Text("Profile")
                 } footer: {
                     Text("Search engine, layout, accent, proxy, and fingerprint settings live inside each profile.")
+                }
+
+                Section {
+                    Picker("App Appearance", selection: Binding(
+                        get: { darkModeStore.appAppearance },
+                        set: { darkModeStore.setAppAppearance($0) }
+                    )) {
+                        ForEach(CuriumAppAppearance.allCases) { appearance in
+                            Label(appearance.title, systemImage: appearance.systemImage)
+                                .tag(appearance)
+                        }
+                    }
+                    .accessibilityIdentifier("curium.settings.appAppearance")
+
+                    Picker("Web Dark Mode", selection: Binding(
+                        get: { darkModeStore.webMode },
+                        set: { darkModeStore.setWebMode($0) }
+                    )) {
+                        ForEach(CuriumWebDarkModeBehavior.allCases) { mode in
+                            Label(mode.title, systemImage: mode.systemImage)
+                                .tag(mode)
+                        }
+                    }
+                    .accessibilityIdentifier("curium.settings.webDarkMode")
+
+                    Picker("Web Theme", selection: Binding(
+                        get: { darkModeStore.preset },
+                        set: { darkModeStore.setPreset($0) }
+                    )) {
+                        ForEach(CuriumWebDarkThemePreset.allCases) { preset in
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(preset.swatchColor)
+                                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.75))
+                                    .frame(width: 14, height: 14)
+                                Text(preset.title)
+                            }
+                            .tag(preset)
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .disabled(
+                        darkModeStore.webMode == .off
+                            && !darkModeStore.siteOverrides.values.contains(.forceDark)
+                    )
+                    .accessibilityIdentifier("curium.settings.webDarkTheme")
+
+                    if darkModeStore.storeDarkReaderActive {
+                        HStack(spacing: 10) {
+                            Image(systemName: "pause.circle")
+                                .foregroundStyle(.orange)
+                            Text("Built-in Web Dark Mode is paused while the Chrome Web Store Dark Reader extension is enabled.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityIdentifier("curium.settings.darkModeStorePause")
+                    }
+
+                    if !darkModeStore.sortedSiteOverrides.isEmpty {
+                        NavigationLink {
+                            CuriumDarkModeSiteOverridesView(store: darkModeStore)
+                        } label: {
+                            LabeledContent("Site Exceptions") {
+                                Text("\(darkModeStore.sortedSiteOverrides.count)")
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .accessibilityIdentifier("curium.settings.darkModeSiteExceptions")
+                    }
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("Built-in Dynamic Theme powered by Dark Reader \(CuriumDarkModeExtension.darkReaderVersion). Natively dark websites are detected and left untouched automatically.")
                 }
 
                 Section {
@@ -559,5 +634,91 @@ private struct CuriumDiagnosticsSheet: View {
         if hook.isActive { return .green }
         if hook.isFailed { return .red }
         return .secondary
+    }
+}
+
+private struct CuriumDarkModeSiteOverridesView: View {
+    let store: CuriumDarkModeStore
+    @State private var confirmingClearAll = false
+
+    var body: some View {
+        let overrides = store.sortedSiteOverrides
+        List {
+            if overrides.isEmpty {
+                ContentUnavailableView {
+                    Label("No Site Exceptions", systemImage: "moon.stars")
+                } description: {
+                    Text("Per-site dark mode overrides you set from the page menu appear here.")
+                }
+            } else {
+                Section {
+                    ForEach(overrides, id: \.host) { item in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.host)
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(item.override.title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                let flipped: CuriumSiteDarkOverride = item.override == .forceDark ? .forceLight : .forceDark
+                                store.setSiteOverride(flipped, forNormalizedHost: item.host)
+                            } label: {
+                                Label(
+                                    item.override == .forceDark ? "Always Dark" : "Excluded",
+                                    systemImage: item.override == .forceDark ? "moon.fill" : "sun.max"
+                                )
+                                .font(.caption.weight(.medium))
+                                .labelStyle(.iconOnly)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Switch \(item.host) between Always Dark and Excluded")
+                            .accessibilityIdentifier("curium.settings.darkModeSiteExceptions.toggle.\(item.host)")
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                store.setSiteOverride(nil, forNormalizedHost: item.host)
+                            } label: {
+                                Label("Remove", systemImage: "trash")
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Swipe left to remove a site exception and return it to your default Web Dark Mode rule.")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Site Exceptions")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !overrides.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .destructive) {
+                        confirmingClearAll = true
+                    } label: {
+                        Label("Clear All", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("curium.settings.darkModeSiteExceptions.clearAll")
+                }
+            }
+        }
+        .confirmationDialog(
+            "Clear All Site Exceptions?",
+            isPresented: $confirmingClearAll,
+            titleVisibility: .visible
+        ) {
+            Button("Clear All", role: .destructive) {
+                store.clearAllSiteOverrides()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All sites will return to your default Web Dark Mode setting.")
+        }
     }
 }

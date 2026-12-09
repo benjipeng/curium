@@ -106,6 +106,7 @@ final class CuriumExtensionStore {
 
     static let hiddenBuiltInExtensionIDs: Set<String> =
         CuriumVideoPiPExtension.hiddenExtensionIDs
+            .union(CuriumDarkModeExtension.hiddenExtensionIDs)
             .union([retiredDesktopParityExtensionID])
 
     private static let windows = NSHashTable<CuriumExtensionStore>.weakObjects()
@@ -119,6 +120,7 @@ final class CuriumExtensionStore {
     @ObservationIgnored private var pendingFullRefresh = false
     @ObservationIgnored private var pendingActionIDs: Set<String> = []
     @ObservationIgnored private var coalescedRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var onDarkModeExtensionReady: (@MainActor () -> Void)?
     private var tabID: Int32 = -1
     private(set) var installed: [CuriumExtension] = []
     private(set) var badge: String?
@@ -128,6 +130,7 @@ final class CuriumExtensionStore {
     var operationError: String?
 
     var isAvailable: Bool { manager != nil }
+    var extensionManager: (any CrIOSExtensionManagingV1)? { manager }
     var hasEnabledExtensions: Bool { installed.contains { $0.isEnabled } }
 
     var blockedCount: Int? {
@@ -154,14 +157,28 @@ final class CuriumExtensionStore {
         try? FileManager.default.removeItem(at: legacyDir)
     }
 
-    init(manager: (any CrIOSExtensionManagingV1)?) {
+    init(
+        manager: (any CrIOSExtensionManagingV1)?,
+        onDarkModeExtensionReady: (@MainActor () -> Void)? = nil
+    ) {
         self.manager = manager
+        self.onDarkModeExtensionReady = onDarkModeExtensionReady
         if let manager {
             Self.windows.add(self)
             let token = manager.observeActionPresentationChanges?(handler: { [weak self] extensionID in
                 self?.handleActionPresentationChange(extensionID: extensionID)
             })
             observationBox = MainThreadObservationBox(token)
+            Task { @MainActor [weak self] in
+                await CuriumDarkModeExtension.ensureInstalled(
+                    using: manager,
+                    store: CuriumDarkModeStore.shared,
+                    onInstalled: { [weak self] in
+                        self?.invalidateInstalled()
+                        self?.onDarkModeExtensionReady?()
+                    }
+                )
+            }
             Task { @MainActor in
                 await CuriumVideoPiPExtension.ensureInstalled(using: manager)
                 Self.disableRetiredDesktopParityExtension(using: manager)
@@ -176,6 +193,7 @@ final class CuriumExtensionStore {
         pendingActionIDs.removeAll()
         observationBox = nil
         Self.windows.remove(self)
+        CuriumDarkModeExtension.invalidateInstalledState()
     }
 
     func scheduleContextRefresh(tabID: Int32) {
@@ -251,6 +269,10 @@ final class CuriumExtensionStore {
     }
 
     private func publishInstalled(_ next: [CuriumExtension]) {
+        let storeDarkReaderEnabled = next.contains {
+            $0.id == CuriumDarkModeStore.storeDarkReaderExtensionID && $0.isEnabled
+        }
+        CuriumDarkModeStore.shared.setStoreDarkReaderActive(storeDarkReaderEnabled)
         guard installed != next else { return }
         installed = next
         let badges = next.filter(\.isEnabled).compactMap(\.badge)

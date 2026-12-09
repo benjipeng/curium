@@ -826,6 +826,10 @@ private struct CuriumOverflowToolbarMenu: View {
         let activeProfile = fingerprintStore.profile(id: store.activeProfileID)
             ?? fingerprintStore.activeProfile
         let isHardened = activeProfile.isPrivacyHardeningEnabled
+        let darkModeStore = CuriumDarkModeStore.shared
+        let webHost = (tab?.isShowingPDF == true) ? nil : CuriumDarkModeHostNormalizer.normalizedHost(from: tab?.url)
+        let siteDarkEnabled = webHost != nil && darkModeStore.isWebDarkModeEnabled(for: tab?.url)
+        let siteOverride = webHost != nil ? darkModeStore.siteOverride(for: tab?.url) : nil
 
         Menu {
             pageScaleControls
@@ -848,6 +852,62 @@ private struct CuriumOverflowToolbarMenu: View {
             }
             .disabled(fingerprintStore.loadError != nil)
             .accessibilityIdentifier("curium.menu.privacyHardening")
+
+            Menu {
+                if let webHost {
+                    Button {
+                        darkModeStore.toggleDarkMode(for: tab?.url)
+                    } label: {
+                        Label(
+                            siteDarkEnabled ? "Disable on \(webHost)" : "Enable on \(webHost)",
+                            systemImage: siteDarkEnabled ? "sun.max" : "moon.fill"
+                        )
+                    }
+                    .disabled(darkModeStore.storeDarkReaderActive)
+                    .accessibilityIdentifier("curium.menu.darkMode.siteToggle")
+
+                    if siteOverride != nil {
+                        Button {
+                            darkModeStore.setSiteOverride(nil, forNormalizedHost: webHost)
+                        } label: {
+                            Label("Use Default for Site", systemImage: "arrow.uturn.backward")
+                        }
+                        .accessibilityIdentifier("curium.menu.darkMode.siteReset")
+                    }
+                    Divider()
+                }
+
+                Picker("Web Dark Mode", selection: Binding(
+                    get: { darkModeStore.webMode },
+                    set: { darkModeStore.setWebMode($0) }
+                )) {
+                    ForEach(CuriumWebDarkModeBehavior.allCases) { mode in
+                        Label(mode.title, systemImage: mode.systemImage).tag(mode)
+                    }
+                }
+
+                Picker("Theme", selection: Binding(
+                    get: { darkModeStore.preset },
+                    set: { darkModeStore.setPreset($0) }
+                )) {
+                    ForEach(CuriumWebDarkThemePreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+
+                if darkModeStore.storeDarkReaderActive {
+                    Divider()
+                    Text("Paused while Dark Reader extension is enabled")
+                }
+            } label: {
+                Label(
+                    "Dark Mode",
+                    systemImage: (webHost != nil ? siteDarkEnabled : darkModeStore.isWebDarkModeGloballyActive)
+                        ? "moon.stars.fill"
+                        : "moon.stars"
+                )
+            }
+            .accessibilityIdentifier("curium.menu.darkMode")
             Divider()
             Button {
                 beforeAction()
@@ -1425,11 +1485,16 @@ private struct CuriumPageCanvas: View {
     let tab: CuriumTabModel?
     var startPageCanvas: Color? = nil
 
+    private var darkModeStore: CuriumDarkModeStore { CuriumDarkModeStore.shared }
+
     var body: some View {
         if let startPageCanvas {
             startPageCanvas
         } else {
-            Color(uiColor: tab?.pageCanvasColor ?? .systemBackground)
+            let fallback: UIColor = (tab?.isShowingPDF == true)
+                ? .systemBackground
+                : (darkModeStore.webFallbackCanvasColor(for: tab?.url) ?? .systemBackground)
+            Color(uiColor: tab?.pageCanvasColor ?? fallback)
         }
     }
 }
@@ -1441,9 +1506,14 @@ private struct CuriumReadingEdge: View {
     let focused: Bool
     let height: CGFloat
 
+    private var darkModeStore: CuriumDarkModeStore { CuriumDarkModeStore.shared }
+
     var body: some View {
         let collapse = tab?.chrome.collapse(focused: focused, hasPage: tab?.url != nil && tab?.isShowingPDF != true) ?? 0
-        let base = Color(uiColor: tab?.pageCanvasColor ?? .systemBackground)
+        let fallback: UIColor = (tab?.isShowingPDF == true)
+            ? .systemBackground
+            : (darkModeStore.webFallbackCanvasColor(for: tab?.url) ?? .systemBackground)
+        let base = Color(uiColor: tab?.pageCanvasColor ?? fallback)
         LinearGradient(
             stops: [
                 .init(color: base.opacity(0.92), location: 0),

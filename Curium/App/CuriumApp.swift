@@ -42,6 +42,7 @@ private struct CuriumStandbyApp: App {
                 CuriumProfileLaunchRecoveryView(profileID: profileID, reason: reason)
             } else {
                 CuriumStandbyWindow(activeProfileID: CuriumFingerprintBootstrap.activeProfileID)
+                    .preferredColorScheme(CuriumDarkModeStore.shared.appAppearance.preferredColorScheme)
             }
         }
     }
@@ -573,12 +574,15 @@ private final class CuriumShellBootstrap: NSObject, CrIOSShellBootstrapDelegate 
 private final class CuriumSceneHostingController: UIHostingController<CuriumScene> {
     private let store: CuriumBrowserStore
     private weak var observedScene: UIWindowScene?
+    private var sceneTraitRegistration: (any UITraitChangeRegistration)?
+    private var darkModeObserver: CuriumDarkModeObserverToken?
 
     init(windowScene: UIWindowScene, store: CuriumBrowserStore) {
         self.store = store
         self.observedScene = windowScene
         super.init(rootView: CuriumScene(store: store))
         CuriumDownloadsFolderManager.shared.resolveInBackgroundIfNeeded()
+        syncAppearanceAndSystemDarkMode(from: windowScene)
         installLifecycleObservers(for: windowScene)
     }
 
@@ -591,7 +595,35 @@ private final class CuriumSceneHostingController: UIHostingController<CuriumScen
         NotificationCenter.default.removeObserver(self)
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyWindowAppearanceOverride()
+    }
+
+    private func syncAppearanceAndSystemDarkMode(from windowScene: UIWindowScene) {
+        let isSystemDark = windowScene.traitCollection.userInterfaceStyle == .dark
+        CuriumDarkModeStore.shared.updateSystemDarkMode(isSystemDark)
+        applyWindowAppearanceOverride()
+    }
+
+    private func applyWindowAppearanceOverride() {
+        let style = CuriumDarkModeStore.shared.appAppearance.userInterfaceStyle
+        overrideUserInterfaceStyle = style
+        view.window?.overrideUserInterfaceStyle = style
+        for window in observedScene?.windows ?? [] {
+            window.overrideUserInterfaceStyle = style
+        }
+    }
+
     private func installLifecycleObservers(for windowScene: UIWindowScene) {
+        sceneTraitRegistration = windowScene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (scene: UIWindowScene, _) in
+            MainActor.assumeIsolated {
+                self?.syncAppearanceAndSystemDarkMode(from: scene)
+            }
+        }
+        darkModeObserver = CuriumDarkModeStore.shared.addObserver { [weak self] _ in
+            self?.applyWindowAppearanceOverride()
+        }
         let center = NotificationCenter.default
         center.addObserver(
             self,
@@ -635,6 +667,9 @@ private final class CuriumSceneHostingController: UIHostingController<CuriumScen
 
     @objc private func onSceneWillEnterForeground(_ notification: Notification) {
         CuriumDownloadsFolderManager.shared.resolveInBackgroundIfNeeded()
+        if let scene = observedScene {
+            syncAppearanceAndSystemDarkMode(from: scene)
+        }
         store.handleSceneWillEnterForeground()
     }
 }

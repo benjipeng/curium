@@ -9,7 +9,7 @@ the pinned engine first, translate to `patches/` once proven.
 
 - **Repository:** `benjipeng/curium` (single branch `main`).
 - **Kernel:** `Kernel 45` (`Kernel.lock` → branch `feat/m160-beta-trim` commit `b1559f4`, CI run `47452500564`, artifact `15903119476`, IPA SHA-256 `6eac0a0ff59fbec67c9ededfcc98a360c1f6e816f54a4f7c94e78fd75c263531`, Chromium `160.0.8195.7`), patches `0001`–`0116` (105 active patches, Lottie dropped), `EngineContract` v4.
-- **App Release:** `0.1.21` build `35` (`Curium-0.1.21-b35-arm64.ipa`, `sdk 27.2`, verified on `iphone_duo_27_2` Simulator and physical `ac_duo`; prior GitHub Release tag `curium-v0.1.21-b34`).
+- **App Release:** `0.1.21` build `36` (`Curium-0.1.21-b36-arm64.ipa`, `sdk 27.2`, built-in Dark Reader `4.9.137` native dark mode + independent App Appearance; prior GitHub Release tag `curium-v0.1.21-b34`).
 
 ## Open Work
 
@@ -18,7 +18,9 @@ the pinned engine first, translate to `patches/` once proven.
 - [ ] **Pure-Swift MPEG-DASH (`.mpd`) downloader (deferred from Kernel 44).**
   Standalone app-side PR gated upfront on `avc1`/`hvc1` + `mp4a` fMP4 codecs (rejecting VP9/AV1+Opus incompatible with `AVAssetExportPresetPassthrough`).
 - [ ] **`extensions/tabs.json` schema expansion (next engine wave).**
-  Deferred from Kernel 44 to avoid `ios_api_json_strings` codegen churn; batch into Kernel 45 when a new engine wave opens.
+  Deferred from Kernel 44 to avoid `ios_api_json_strings` codegen churn; batch into the next engine wave.
+- [ ] **Track `UIWindow` appearance override in `0021-ios-sideload-dark-mode.patch` (next engine wave).**
+  Read the active `UIWindow.traitCollection.userInterfaceStyle` (in addition to `UIWindowScene`) inside `OsSettingsProviderIOS::ScenesAreDark()` so Blink's `prefers-color-scheme` follows Curium's independent App Appearance override without restarting.
 
 ## Live Hooks
 

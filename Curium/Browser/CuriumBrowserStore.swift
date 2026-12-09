@@ -171,7 +171,12 @@ final class CuriumTabModel: Identifiable {
         let newDesktop = engine.usesDesktopUserAgent
         if usesDesktopSite != newDesktop { usesDesktopSite = newDesktop }
 
-        let newCanvas = Self.resolvedCanvasColor(from: engine, hasURL: newURL != nil)
+        let newCanvas = Self.resolvedCanvasColor(
+            from: engine,
+            hasURL: newURL != nil,
+            url: newURL,
+            isShowingPDF: isShowingPDF
+        )
         if pageCanvasColor != newCanvas { pageCanvasColor = newCanvas }
 
         let newFullscreen = engine.isWebFullscreen
@@ -210,7 +215,12 @@ final class CuriumTabModel: Identifiable {
         return r > 0.995 && g > 0.995 && b > 0.995 && a > 0.995
     }
 
-    private static func resolvedCanvasColor(from engine: any CrIOSTabHostingV1, hasURL: Bool) -> UIColor? {
+    private static func resolvedCanvasColor(
+        from engine: any CrIOSTabHostingV1,
+        hasURL: Bool,
+        url: URL?,
+        isShowingPDF: Bool
+    ) -> UIColor? {
         guard hasURL else { return nil }
         // ContentWebState::GetUnderPageBackgroundColor() defaults to opaque white even on dark
         // pages without <meta name="theme-color">, whereas RenderWidgetHostViewIOS updates
@@ -218,6 +228,12 @@ final class CuriumTabModel: Identifiable {
         let theme = engine.pageCanvasColor
         if let theme, !isPureWhite(theme) {
             return theme
+        }
+        if let liveBg = engine.scrollView?.backgroundColor, !isPureWhite(liveBg) {
+            return liveBg
+        }
+        if !isShowingPDF, let darkFallback = CuriumDarkModeStore.shared.webFallbackCanvasColor(for: url) {
+            return darkFallback
         }
         if let liveBg = engine.scrollView?.backgroundColor {
             return liveBg
@@ -227,7 +243,12 @@ final class CuriumTabModel: Identifiable {
 
     func syncScrollCanvasColor() {
         guard let engine else { return }
-        let next = Self.resolvedCanvasColor(from: engine, hasURL: url != nil)
+        let next = Self.resolvedCanvasColor(
+            from: engine,
+            hasURL: url != nil,
+            url: url,
+            isShowingPDF: isShowingPDF
+        )
         if pageCanvasColor != next {
             pageCanvasColor = next
         }
@@ -549,6 +570,7 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
     @ObservationIgnored private var pdfPreviewCacheRootOverride: URL?
     @ObservationIgnored private let sessionDirectoryOverride: URL?
     @ObservationIgnored private let profileHotSwapExecutor: ProfileHotSwapExecutor?
+    @ObservationIgnored private var darkModeObserver: CuriumDarkModeObserverToken?
     @ObservationIgnored private let tabDiscarder: (@MainActor (any CrIOSBrowserHostV1, String) -> Bool)?
     @ObservationIgnored private(set) var viewportWidth: CGFloat = 669
 
@@ -649,6 +671,15 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
         self.ephemeralTestStagingRoot = ephemeralStaging
         extensions = CuriumExtensionStore(manager: host == nil ? nil : (extensionManager ?? CuriumSharedExtensionManager()))
         super.init()
+        extensions.onDarkModeExtensionReady = { [weak self] in
+            self?.syncDarkModeToEngine(
+                CuriumDarkModeStore.shared.runtimeSnapshot,
+                reloadUnmountedActiveTabs: true
+            )
+        }
+        darkModeObserver = CuriumDarkModeStore.shared.addObserver { [weak self] snapshot in
+            self?.syncDarkModeToEngine(snapshot)
+        }
         backgroundKeepAlive = CuriumBackgroundKeepAlive(isMediaPlayingProvider: { [weak self] in
             guard let self else { return false }
             return self.tabs.contains { $0.hasPlayingVideo || $0.isPictureInPictureActive }
@@ -775,6 +806,21 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
     deinit {
         if let tempStaging = ephemeralTestStagingRoot {
             try? FileManager.default.removeItem(at: tempStaging)
+        }
+    }
+
+    func syncDarkModeToEngine(
+        _ snapshot: CuriumDarkModeRuntimeSnapshot,
+        reloadUnmountedActiveTabs: Bool = false
+    ) {
+        CuriumDarkModeExtension.syncRuntimeConfig(
+            snapshot,
+            using: extensions.extensionManager,
+            liveTabs: tabs,
+            reloadUnmountedActiveTabs: reloadUnmountedActiveTabs
+        )
+        for tab in tabs {
+            tab.syncScrollCanvasColor()
         }
     }
 
@@ -1087,6 +1133,7 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
         activeTab = nil
         lastExtensionTabID = -1
         extensions.shutdown()
+        CuriumDarkModeStore.shared.setStoreDarkReaderActive(false)
         host?.delegate = nil
         host = nil
 
@@ -1128,7 +1175,15 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
         initialLaunchProxy = targetProfile.proxy
         pdfPreviewCacheRootOverride = try? CuriumDownloadStorage.pdfPreviewCacheRoot(profileID: targetProfile.id)
         library = CuriumLibrary(profileID: targetProfile.id, fingerprintStore: fingerprintStore)
-        extensions = CuriumExtensionStore(manager: result.extensionManager ?? CuriumSharedExtensionManager())
+        extensions = CuriumExtensionStore(
+            manager: result.extensionManager ?? CuriumSharedExtensionManager(),
+            onDarkModeExtensionReady: { [weak self] in
+                self?.syncDarkModeToEngine(
+                    CuriumDarkModeStore.shared.runtimeSnapshot,
+                    reloadUnmountedActiveTabs: true
+                )
+            }
+        )
         host = newHost
         newHost.delegate = self
 

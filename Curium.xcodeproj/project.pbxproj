@@ -27,6 +27,7 @@
 				Assets.xcassets,
 				Engine/embed-frameworks.sh,
 				README.md,
+				Resources/DarkReader,
 			);
 			target = C09600020000000000000009 /* CuriumTests */;
 		};
