@@ -125,7 +125,15 @@ public enum CuriumNativeMP4Remuxer {
         }
     }
 
-    /// Losslessly remuxes a local MPEG-TS (`.ts`) file into a fast-start `.mp4` file using
+    /// Creates the passthrough MP4 writer. Faststart stays off: it rewrites the finished `mdat` to move `moov`
+    /// forward, doubling flash writes, and every consumer opens the result as a seekable local file.
+    static func makeWriter(outputURL: URL) throws -> AVAssetWriter {
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = false
+        return writer
+    }
+
+    /// Losslessly remuxes a local MPEG-TS (`.ts`) file into an `.mp4` file using
     /// 2-pass streaming over a memory-mapped file into `CoreMedia` + `AVAssetWriter`.
     public static func remuxMPEGTS(from sourceURL: URL, to destinationURL: URL) async throws {
         try Task.checkCancellation()
@@ -165,8 +173,7 @@ public enum CuriumNativeMP4Remuxer {
         try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: destinationURL)
 
-        let writer = try AVAssetWriter(outputURL: destinationURL, fileType: .mp4)
-        writer.shouldOptimizeForNetworkUse = true
+        let writer = try makeWriter(outputURL: destinationURL)
 
         var videoInput: AVAssetWriterInput?
         if let vDesc = videoFormatDesc, scan.videoSampleCount > 0 {

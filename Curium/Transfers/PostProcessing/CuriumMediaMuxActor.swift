@@ -67,7 +67,7 @@ public actor CuriumMediaMuxActor {
         return true
     }
 
-    /// Losslessly muxes separate video and audio track files into a unified fast-start `.mp4`
+    /// Losslessly muxes separate video and audio track files into a unified `.mp4`
     /// container without re-encoding.
     ///
     /// Automatically pre-remuxes MPEG-TS inputs via `CuriumNativeMP4Remuxer` and normalizes
@@ -190,6 +190,13 @@ public actor CuriumMediaMuxActor {
         return false
     }
 
+    /// Creates the passthrough exporter. Faststart stays off for the reason given on `CuriumNativeMP4Remuxer.makeWriter`.
+    static func makePassthroughExporter(for asset: AVAsset) -> AVAssetExportSession? {
+        let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough)
+        exporter?.shouldOptimizeForNetworkUse = false
+        return exporter
+    }
+
     private func passthroughAVFoundationMux(
         videoURL: URL,
         audioURL: URL,
@@ -253,14 +260,9 @@ public actor CuriumMediaMuxActor {
             throw CuriumMediaMuxError.noPlayableTracks
         }
 
-        guard let exporter = AVAssetExportSession(
-            asset: composition,
-            presetName: AVAssetExportPresetPassthrough
-        ) else {
+        guard let exporter = Self.makePassthroughExporter(for: composition) else {
             throw CuriumMediaMuxError.unableToCreatePassthroughExporter
         }
-        exporter.shouldOptimizeForNetworkUse = true
-
         do {
             try await exporter.export(to: destinationURL, as: .mp4)
         } catch is CancellationError {
