@@ -1,4 +1,5 @@
 import CommonCrypto
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -47,6 +48,8 @@ public struct CuriumHLSResumeState: Codable, Hashable, Sendable {
     public var audioCompletedSegments: Int
     public var audioContiguousByteOffset: Int64
     public var isFMP4: Bool
+    public var videoPrefixFingerprint: String?
+    public var audioPrefixFingerprint: String?
 
     public init(
         completedSegments: Int = 0,
@@ -54,7 +57,9 @@ public struct CuriumHLSResumeState: Codable, Hashable, Sendable {
         contiguousByteOffset: Int64 = 0,
         audioCompletedSegments: Int = 0,
         audioContiguousByteOffset: Int64 = 0,
-        isFMP4: Bool = false
+        isFMP4: Bool = false,
+        videoPrefixFingerprint: String? = nil,
+        audioPrefixFingerprint: String? = nil
     ) {
         self.completedSegments = completedSegments
         self.totalSegments = totalSegments
@@ -62,6 +67,107 @@ public struct CuriumHLSResumeState: Codable, Hashable, Sendable {
         self.audioCompletedSegments = audioCompletedSegments
         self.audioContiguousByteOffset = audioContiguousByteOffset
         self.isFMP4 = isFMP4
+        self.videoPrefixFingerprint = videoPrefixFingerprint
+        self.audioPrefixFingerprint = audioPrefixFingerprint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case completedSegments
+        case totalSegments
+        case contiguousByteOffset
+        case audioCompletedSegments
+        case audioContiguousByteOffset
+        case isFMP4
+        case videoPrefixFingerprint
+        case audioPrefixFingerprint
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        completedSegments = try container.decodeIfPresent(Int.self, forKey: .completedSegments) ?? 0
+        totalSegments = try container.decodeIfPresent(Int.self, forKey: .totalSegments)
+        contiguousByteOffset = try container.decodeIfPresent(Int64.self, forKey: .contiguousByteOffset) ?? 0
+        audioCompletedSegments = try container.decodeIfPresent(Int.self, forKey: .audioCompletedSegments) ?? 0
+        audioContiguousByteOffset = try container.decodeIfPresent(Int64.self, forKey: .audioContiguousByteOffset) ?? 0
+        isFMP4 = try container.decodeIfPresent(Bool.self, forKey: .isFMP4) ?? false
+        videoPrefixFingerprint = try container.decodeIfPresent(String.self, forKey: .videoPrefixFingerprint)
+        audioPrefixFingerprint = try container.decodeIfPresent(String.self, forKey: .audioPrefixFingerprint)
+    }
+}
+
+/// Cryptographic running identity of an HLS prefix (`isFragmentedMP4`, `#EXT-X-MAP` init
+/// URI/byte-range/key/IV, `mediaSequence`, `#EXT-X-KEY` method/URI/IV, and segments `0..<k`).
+///
+/// Identity query parameters (`id=`, `kid=`, etc.) are preserved, while rotating CDN signing
+/// query parameters (`token`, `sig`, `expires`, `x-amz-*`, etc.) are stripped so re-signed
+/// playlist fetches resume cleanly without restarting.
+public struct CuriumHLSPrefixFingerprint {
+    private static let signingParameters: Set<String> = [
+        "token", "access_token", "sig", "signature", "hmac", "auth", "hdnts", "exp", "expires",
+        "policy", "key-pair-id", "awsaccesskeyid",
+    ]
+
+    private var hasher = SHA256()
+
+    public init(playlist: CuriumHLSTransferEngine.ParsedMediaPlaylist) {
+        let map = playlist.initializationMapURL.map {
+            Self.identity(of: $0, range: playlist.initializationByteRange)
+        } ?? "none"
+        let initKeyMethod = playlist.initializationKeyURL != nil ? "AES-128" : "NONE"
+        let initKey = playlist.initializationKeyURL.map {
+            Self.identity(of: $0, range: nil)
+        } ?? "none"
+        let initIV = playlist.initializationExplicitIV?.base64EncodedString() ?? "none"
+        absorb("fmp4|\(playlist.isFragmentedMP4 ? 1 : 0)|map|\(map)|initkey|\(initKeyMethod)|\(initKey)|\(initIV)")
+    }
+
+    public mutating func append(_ segment: CuriumHLSTransferEngine.SegmentItem) {
+        let media = Self.identity(of: segment.url, range: segment.byteRange)
+        let keyMethod = segment.keyURL != nil ? "AES-128" : "NONE"
+        let key = segment.keyURL.map { Self.identity(of: $0, range: nil) } ?? "none"
+        let iv = segment.explicitIV?.base64EncodedString() ?? "none"
+        absorb("seg|\(segment.mediaSequence)|\(segment.durationSeconds)|\(media)|\(keyMethod)|\(key)|\(iv)")
+    }
+
+    public var value: String {
+        hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func compute(
+        playlist: CuriumHLSTransferEngine.ParsedMediaPlaylist,
+        completedSegments: Int
+    ) -> String {
+        var fp = CuriumHLSPrefixFingerprint(playlist: playlist)
+        let count = max(0, min(completedSegments, playlist.segments.count))
+        for segment in playlist.segments.prefix(count) {
+            fp.append(segment)
+        }
+        return fp.value
+    }
+
+    private mutating func absorb(_ record: String) {
+        hasher.update(data: Data((record + "\n").utf8))
+    }
+
+    private static func isSigningParameter(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return signingParameters.contains(lower) || lower.hasPrefix("x-amz-")
+    }
+
+    private static func identity(
+        of url: URL,
+        range: CuriumHLSTransferEngine.ByteRangeSpec?
+    ) -> String {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedQueryItems ?? []
+        let query = items
+            .filter { !isSigningParameter($0.name) }
+            .map { "\($0.name)=\($0.value ?? "")" }
+            .sorted()
+            .joined(separator: "&")
+        let host = (url.host() ?? "").lowercased()
+        let port = url.port.map { ":\($0)" } ?? ""
+        let span = range.map(\.headerValue) ?? ""
+        return "\(host)\(port)\(url.path())?\(query)#\(span)"
     }
 }
 
@@ -354,32 +460,62 @@ public struct CuriumHLSTransferEngine: Sendable {
         let videoPartURL = stagingDirectoryURL.appending(path: "video.part", directoryHint: .notDirectory)
         let audioPartURL = stagingDirectoryURL.appending(path: "audio.part", directoryHint: .notDirectory)
 
-        // Determine validated resume checkpoints against actual staged files on disk.
-        let validatedVideoResume = Self.validateResumeOffset(
-            fileURL: videoPartURL,
-            completedSegments: initialResumeState?.completedSegments ?? 0,
-            contiguousByteOffset: initialResumeState?.contiguousByteOffset ?? 0,
-            totalTrackSegments: totalVideoSegments
-        )
-        let validatedAudioResume: (completedSegments: Int, byteOffset: Int64) = {
-            guard audioPlaylist != nil else { return (0, 0) }
+        // Determine validated resume checkpoints against actual staged files, container format,
+        // and cryptographic prefix fingerprints.
+        let streamFormatMismatch = initialResumeState.map {
+            $0.isFMP4 != videoPlaylist.isFragmentedMP4
+        } ?? false
+        let validatedVideoResume: (completedSegments: Int, byteOffset: Int64, prefixFingerprint: String?) = {
+            guard !streamFormatMismatch else { return (0, 0, nil) }
+            return Self.validateResumeOffset(
+                fileURL: videoPartURL,
+                playlist: videoPlaylist,
+                completedSegments: initialResumeState?.completedSegments ?? 0,
+                contiguousByteOffset: initialResumeState?.contiguousByteOffset ?? 0,
+                expectedIsFMP4: initialResumeState?.isFMP4,
+                expectedPrefixFingerprint: initialResumeState?.videoPrefixFingerprint
+            )
+        }()
+        let validatedAudioResume: (completedSegments: Int, byteOffset: Int64, prefixFingerprint: String?) = {
+            guard !streamFormatMismatch, let audioPlaylist else { return (0, 0, nil) }
             return Self.validateResumeOffset(
                 fileURL: audioPartURL,
+                playlist: audioPlaylist,
                 completedSegments: initialResumeState?.audioCompletedSegments ?? 0,
                 contiguousByteOffset: initialResumeState?.audioContiguousByteOffset ?? 0,
-                totalTrackSegments: totalAudioSegments
+                expectedIsFMP4: nil,
+                expectedPrefixFingerprint: initialResumeState?.audioPrefixFingerprint
             )
         }()
 
-        let telemetry = TransferTelemetryTracker(
-            initialResumeState: CuriumHLSResumeState(
-                completedSegments: validatedVideoResume.completedSegments,
+        let sanitizedResumeState = CuriumHLSResumeState(
+            completedSegments: validatedVideoResume.completedSegments,
+            totalSegments: combinedTotalSegments,
+            contiguousByteOffset: validatedVideoResume.byteOffset,
+            audioCompletedSegments: validatedAudioResume.completedSegments,
+            audioContiguousByteOffset: validatedAudioResume.byteOffset,
+            isFMP4: videoPlaylist.isFragmentedMP4,
+            videoPrefixFingerprint: validatedVideoResume.prefixFingerprint,
+            audioPrefixFingerprint: validatedAudioResume.prefixFingerprint
+        )
+
+        if let initialResumeState,
+           ((initialResumeState.completedSegments > 0 && validatedVideoResume.completedSegments == 0)
+            || (initialResumeState.audioCompletedSegments > 0 && validatedAudioResume.completedSegments == 0)) {
+            // Withdraw any rejected cursor before truncating `.part` files on disk.
+            onProgress(CuriumHLSProgressUpdate(
+                phase: .downloadingSegments,
+                receivedBytes: validatedVideoResume.byteOffset + validatedAudioResume.byteOffset,
+                estimatedTotalBytes: nil,
+                completedSegments: validatedVideoResume.completedSegments + validatedAudioResume.completedSegments,
                 totalSegments: combinedTotalSegments,
-                contiguousByteOffset: validatedVideoResume.byteOffset,
-                audioCompletedSegments: validatedAudioResume.completedSegments,
-                audioContiguousByteOffset: validatedAudioResume.byteOffset,
-                isFMP4: videoPlaylist.isFragmentedMP4
-            ),
+                activeWorkers: 0,
+                resumeState: sanitizedResumeState
+            ))
+        }
+
+        let telemetry = TransferTelemetryTracker(
+            initialResumeState: sanitizedResumeState,
             totalCombinedSegments: combinedTotalSegments
         )
 
@@ -401,11 +537,12 @@ public struct CuriumHLSTransferEngine: Sendable {
             concurrency: concurrency,
             resumeCompletedSegments: validatedVideoResume.completedSegments,
             resumeContiguousOffset: validatedVideoResume.byteOffset,
-            emitTrackProgress: { trackDone, trackBytes, activeWorkers in
+            emitTrackProgress: { trackDone, trackBytes, activeWorkers, prefixFP in
                 let update = telemetry.updateVideo(
                     completedSegments: trackDone,
                     contiguousByteOffset: trackBytes,
-                    activeWorkers: activeWorkers
+                    activeWorkers: activeWorkers,
+                    prefixFingerprint: prefixFP
                 )
                 onProgress(update)
             }
@@ -413,7 +550,8 @@ public struct CuriumHLSTransferEngine: Sendable {
         _ = telemetry.updateVideo(
             completedSegments: videoResult.completedSegments,
             contiguousByteOffset: videoResult.writtenBytes,
-            activeWorkers: 0
+            activeWorkers: 0,
+            prefixFingerprint: videoResult.prefixFingerprint
         )
 
         // 4. Download (or resume) separate audio track into `audio.part`, if present.
@@ -435,11 +573,12 @@ public struct CuriumHLSTransferEngine: Sendable {
                 concurrency: concurrency,
                 resumeCompletedSegments: validatedAudioResume.completedSegments,
                 resumeContiguousOffset: validatedAudioResume.byteOffset,
-                emitTrackProgress: { trackDone, trackBytes, activeWorkers in
+                emitTrackProgress: { trackDone, trackBytes, activeWorkers, prefixFP in
                     let update = telemetry.updateAudio(
                         completedSegments: trackDone,
                         contiguousByteOffset: trackBytes,
-                        activeWorkers: activeWorkers
+                        activeWorkers: activeWorkers,
+                        prefixFingerprint: prefixFP
                     )
                     onProgress(update)
                 }
@@ -447,7 +586,8 @@ public struct CuriumHLSTransferEngine: Sendable {
             _ = telemetry.updateAudio(
                 completedSegments: audioResult.completedSegments,
                 contiguousByteOffset: audioResult.writtenBytes,
-                activeWorkers: 0
+                activeWorkers: 0,
+                prefixFingerprint: audioResult.prefixFingerprint
             )
         }
 
@@ -496,6 +636,7 @@ public struct CuriumHLSTransferEngine: Sendable {
     private struct TrackDownloadResult {
         let completedSegments: Int
         let writtenBytes: Int64
+        let prefixFingerprint: String?
     }
 
     private func downloadSingleTrack(
@@ -508,10 +649,16 @@ public struct CuriumHLSTransferEngine: Sendable {
         concurrency: Int,
         resumeCompletedSegments: Int,
         resumeContiguousOffset: Int64,
-        emitTrackProgress: (Int, Int64, Int) -> Void
+        emitTrackProgress: (Int, Int64, Int, String?) -> Void
     ) async throws -> TrackDownloadResult {
         let totalCount = playlist.segments.count
         let isResuming = resumeCompletedSegments > 0 && resumeContiguousOffset > 0
+        var fingerprint = CuriumHLSPrefixFingerprint(playlist: playlist)
+        if isResuming {
+            for segment in playlist.segments.prefix(resumeCompletedSegments) {
+                fingerprint.append(segment)
+            }
+        }
 
         let writer = try StagingPartFile(
             fileURL: partFileURL,
@@ -566,8 +713,9 @@ public struct CuriumHLSTransferEngine: Sendable {
         // Fast-path when every segment of this track was already checkpointed on disk.
         if resumeCompletedSegments >= totalCount {
             try writer.synchronize()
-            emitTrackProgress(totalCount, writeCursor, 0)
-            return TrackDownloadResult(completedSegments: totalCount, writtenBytes: writeCursor)
+            let finalFP = totalCount > 0 ? fingerprint.value : nil
+            emitTrackProgress(totalCount, writeCursor, 0, finalFP)
+            return TrackDownloadResult(completedSegments: totalCount, writtenBytes: writeCursor, prefixFingerprint: finalFP)
         }
 
         let keyCache = AESKeyCache(
@@ -597,8 +745,13 @@ public struct CuriumHLSTransferEngine: Sendable {
                 pendingBufferBytes = max(0, pendingBufferBytes - readyData.count)
                 try writer.write(readyData, at: writeCursor)
                 writeCursor += Int64(readyData.count)
+                fingerprint.append(playlist.segments[nextToWrite])
                 nextToWrite += 1
             }
+        }
+
+        func currentPrefixFingerprint() -> String? {
+            nextToWrite > 0 ? fingerprint.value : nil
         }
 
         do {
@@ -626,7 +779,7 @@ public struct CuriumHLSTransferEngine: Sendable {
                 }
 
                 // Emit immediate live worker count + checkpointed state before first segment returns.
-                emitTrackProgress(nextToWrite, writeCursor, inFlight)
+                emitTrackProgress(nextToWrite, writeCursor, inFlight, currentPrefixFingerprint())
 
                 while let (seqIdx, segmentBytes) = try await group.next() {
                     inFlight -= 1
@@ -672,7 +825,7 @@ public struct CuriumHLSTransferEngine: Sendable {
                     if nextToWrite > lastEmittedCompleted || now - lastProgressEmit >= .milliseconds(150) || nextToWrite == totalCount {
                         lastProgressEmit = now
                         lastEmittedCompleted = nextToWrite
-                        emitTrackProgress(nextToWrite, writeCursor, inFlight)
+                        emitTrackProgress(nextToWrite, writeCursor, inFlight, currentPrefixFingerprint())
                         if Task.isCancelled {
                             group.cancelAll()
                             throw CancellationError()
@@ -685,7 +838,7 @@ public struct CuriumHLSTransferEngine: Sendable {
             // the durable checkpoint WITHOUT deleting `partFileURL`.
             try? flushContiguousPending()
             try? writer.synchronize()
-            emitTrackProgress(nextToWrite, writeCursor, 0)
+            emitTrackProgress(nextToWrite, writeCursor, 0, currentPrefixFingerprint())
 
             if error is CancellationError || Task.isCancelled {
                 throw CancellationError()
@@ -698,8 +851,9 @@ public struct CuriumHLSTransferEngine: Sendable {
 
         try flushContiguousPending()
         try writer.synchronize()
-        emitTrackProgress(nextToWrite, writeCursor, 0)
-        return TrackDownloadResult(completedSegments: nextToWrite, writtenBytes: writeCursor)
+        let finalFP = currentPrefixFingerprint()
+        emitTrackProgress(nextToWrite, writeCursor, 0, finalFP)
+        return TrackDownloadResult(completedSegments: nextToWrite, writtenBytes: writeCursor, prefixFingerprint: finalFP)
     }
 
     // MARK: - Playlist Resolution, Discontinuity Ad Filtering & Parsing
@@ -1507,19 +1661,32 @@ public struct CuriumHLSTransferEngine: Sendable {
 
     private static func validateResumeOffset(
         fileURL: URL,
+        playlist: ParsedMediaPlaylist,
         completedSegments: Int,
         contiguousByteOffset: Int64,
-        totalTrackSegments: Int
-    ) -> (completedSegments: Int, byteOffset: Int64) {
+        expectedIsFMP4: Bool?,
+        expectedPrefixFingerprint: String?
+    ) -> (completedSegments: Int, byteOffset: Int64, prefixFingerprint: String?) {
+        if let expectedIsFMP4, expectedIsFMP4 != playlist.isFragmentedMP4 {
+            return (0, 0, nil)
+        }
         guard completedSegments > 0,
-              completedSegments <= totalTrackSegments,
+              completedSegments <= playlist.segments.count,
               contiguousByteOffset > 0,
               let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               let fileSize = (attrs[.size] as? NSNumber)?.int64Value,
               fileSize >= contiguousByteOffset else {
-            return (0, 0)
+            return (0, 0, nil)
         }
-        return (completedSegments, contiguousByteOffset)
+        let computedFingerprint = CuriumHLSPrefixFingerprint.compute(
+            playlist: playlist,
+            completedSegments: completedSegments
+        )
+        if let expectedPrefixFingerprint,
+           expectedPrefixFingerprint != computedFingerprint {
+            return (0, 0, nil)
+        }
+        return (completedSegments, contiguousByteOffset, computedFingerprint)
     }
 
     private static func validateTargetURL(_ url: URL, originatingURL: URL?) throws {
@@ -1687,10 +1854,14 @@ private final class TransferTelemetryTracker: @unchecked Sendable {
     func updateVideo(
         completedSegments: Int,
         contiguousByteOffset: Int64,
-        activeWorkers: Int
+        activeWorkers: Int,
+        prefixFingerprint: String?
     ) -> CuriumHLSProgressUpdate {
         lock.withLock {
-            resumeState.completedSegments = max(resumeState.completedSegments, completedSegments)
+            if completedSegments >= resumeState.completedSegments {
+                resumeState.completedSegments = completedSegments
+                resumeState.videoPrefixFingerprint = prefixFingerprint
+            }
             resumeState.contiguousByteOffset = max(resumeState.contiguousByteOffset, contiguousByteOffset)
             return makeDownloadingUpdateLocked(activeWorkers: activeWorkers)
         }
@@ -1699,10 +1870,14 @@ private final class TransferTelemetryTracker: @unchecked Sendable {
     func updateAudio(
         completedSegments: Int,
         contiguousByteOffset: Int64,
-        activeWorkers: Int
+        activeWorkers: Int,
+        prefixFingerprint: String?
     ) -> CuriumHLSProgressUpdate {
         lock.withLock {
-            resumeState.audioCompletedSegments = max(resumeState.audioCompletedSegments, completedSegments)
+            if completedSegments >= resumeState.audioCompletedSegments {
+                resumeState.audioCompletedSegments = completedSegments
+                resumeState.audioPrefixFingerprint = prefixFingerprint
+            }
             resumeState.audioContiguousByteOffset = max(resumeState.audioContiguousByteOffset, contiguousByteOffset)
             return makeDownloadingUpdateLocked(activeWorkers: activeWorkers)
         }

@@ -14,6 +14,8 @@ XCODE_APP_OVERRIDE=""
 LOCAL_ENGINE_IPA=""
 RELEASE_TAG=""
 IPA_CACHE_DIR=""
+DERIVED_DATA_OVERRIDE=""
+EPHEMERAL_DERIVED_DATA=0
 SKIP_SYNC=0
 SKIP_SIGN=0
 REQUIRED_SDK="27.2"
@@ -30,6 +32,8 @@ Options:
   --ipa <path>             Local Chromium engine IPA to assemble via sync_curium_engine.py
   --release-tag <tag>      Download pinned Chromium engine IPA from this GitHub Release tag
   --ipa-cache <dir>        Cache directory for the verified engine IPA download
+  --derived-data <path>    Explicit Xcode DerivedData directory
+  --ephemeral-derived-data Use a temporary DerivedData directory deleted on exit
   --skip-sync              Skip engine sync if Vendor/CuriumEngine is already ready
   --skip-sign              Leave the IPA unsigned instead of ad-hoc signing inside-out
   -h, --help               Show this help message
@@ -45,6 +49,8 @@ while [ $# -gt 0 ]; do
     --ipa)           LOCAL_ENGINE_IPA="${2:?missing IPA path}"; shift 2 ;;
     --release-tag)   RELEASE_TAG="${2:?missing tag}"; shift 2 ;;
     --ipa-cache)     IPA_CACHE_DIR="${2:?missing cache dir}"; shift 2 ;;
+    --derived-data)  DERIVED_DATA_OVERRIDE="${2:?missing path}"; shift 2 ;;
+    --ephemeral-derived-data) EPHEMERAL_DERIVED_DATA=1; shift ;;
     --skip-sync)     SKIP_SYNC=1; shift ;;
     --skip-sign)     SKIP_SIGN=1; shift ;;
     -h|--help)       usage; exit 0 ;;
@@ -143,7 +149,19 @@ fi
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/curium-build.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-DERIVED_DATA="$WORK_DIR/DerivedData"
+if [ -n "$DERIVED_DATA_OVERRIDE" ]; then
+  case "$DERIVED_DATA_OVERRIDE" in
+    /*) DERIVED_DATA="$DERIVED_DATA_OVERRIDE" ;;
+    *)  DERIVED_DATA="$PWD/$DERIVED_DATA_OVERRIDE" ;;
+  esac
+  mkdir -p "$DERIVED_DATA"
+elif [ -z "${CI:-}" ] && [ "$EPHEMERAL_DERIVED_DATA" -eq 0 ]; then
+  DERIVED_DATA="$REPO_ROOT/build/DerivedData-Release"
+  mkdir -p "$DERIVED_DATA"
+else
+  DERIVED_DATA="$WORK_DIR/DerivedData"
+fi
+echo "==> DerivedData: $DERIVED_DATA"
 echo "==> Building Curium.xcodeproj ($CONFIGURATION / iphoneos / arm64)..."
 xcodebuild \
   -project "$REPO_ROOT/Curium.xcodeproj" \

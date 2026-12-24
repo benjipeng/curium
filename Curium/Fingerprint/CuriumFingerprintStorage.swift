@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Safe, symlink-hardened storage inspection and cleanup for Chromium profile
 /// directories managed by Build 40 (`paths.mm`).
@@ -74,6 +75,179 @@ enum CuriumFingerprintProfileStorage {
                 return "Failed to clear profile storage: \(detail)"
             }
         }
+    }
+
+    private struct StampedInode: Hashable, Sendable {
+        let device: Int64
+        let inode: UInt64
+    }
+
+    private static let stampedChromiumInodes = OSAllocatedUnfairLock<Set<StampedInode>>(initialState: [])
+    private static let suspendLockedXattrName = "com.apple.runningboard.can-suspend-locked"
+    private static let chromiumLevelDBSubdirectories: [String] = [
+        "Local Storage/leveldb",
+        "Session Storage",
+        "IndexedDB",
+        "Extension State",
+        "Service Worker/Database",
+    ]
+    private static let chromiumSQLiteSidecarSuffixes: [String] = [
+        "-wal", "-shm", "-journal", ".db", ".sqlite", ".sqlite3",
+    ]
+    private static let chromiumSQLiteFilenames: Set<String> = [
+        "Account Web Data",
+        "Affiliation Database",
+        "BrowsingTopicsSiteData",
+        "Cookies",
+        "DIPS",
+        "Extension Cookies",
+        "Favicons",
+        "HeavyAdInterventionOptOut",
+        "History",
+        "InterestGroups",
+        "Login Data",
+        "Login Data For Account",
+        "MediaDeviceSalts",
+        "Network Action Predictor",
+        "PrivateAggregation",
+        "QuotaManager",
+        "Reporting and NEL",
+        "Safe Browsing Cookies",
+        "SharedStorage",
+        "Shortcuts",
+        "Top Sites",
+        "Trust Tokens",
+        "Web Data",
+    ]
+
+    /// Downstream `0xdead10cc` guard for the pinned Kernel 45 binary: scans active Chromium
+    /// profile roots (`Chromium` and `ChromiumProfiles/<slug>`) for SQLite databases/sidecars
+    /// and LevelDB lockable files, stamping `com.apple.runningboard.can-suspend-locked` at most
+    /// once per `(dev_t, ino_t)` inode.
+    @discardableResult
+    static func stampChromiumSuspendLockedAttributes(
+        applicationSupportRoot: URL? = nil,
+        activeProfileID: String? = nil
+    ) -> Int {
+        let fm = FileManager.default
+        guard let supportBase = applicationSupportRoot ?? (try? fm.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: false)) else {
+            return 0
+        }
+
+        var profileRoots: [URL] = []
+        var seenRoots: Set<String> = []
+        func appendRoot(_ url: URL) {
+            guard inspectPathWithLstat(url.path) == .directory else { return }
+            let key = url.standardizedFileURL.path
+            if seenRoots.insert(key).inserted {
+                profileRoots.append(url)
+            }
+        }
+
+        appendRoot(supportBase.appending(path: "Chromium", directoryHint: .isDirectory))
+
+        let chromiumProfilesDir = supportBase.appending(path: "ChromiumProfiles", directoryHint: .isDirectory)
+        if let activeProfileID,
+           activeProfileID != "default",
+           CuriumFingerprintValidator.isValidProfileID(activeProfileID),
+           inspectPathWithLstat(chromiumProfilesDir.path) == .directory {
+            appendRoot(chromiumProfilesDir.appending(path: activeProfileID, directoryHint: .isDirectory))
+        }
+        if inspectPathWithLstat(chromiumProfilesDir.path) == .directory,
+           let entries = try? fm.contentsOfDirectory(atPath: chromiumProfilesDir.path) {
+            for entry in entries {
+                guard !entry.hasPrefix("."),
+                      CuriumFingerprintValidator.isValidProfileID(entry) else { continue }
+                appendRoot(chromiumProfilesDir.appending(path: entry, directoryHint: .isDirectory))
+            }
+        }
+
+        var newlyStamped = 0
+        for root in profileRoots {
+            let candidateBases = [
+                root,
+                root.appending(path: "Default", directoryHint: .isDirectory),
+            ]
+            for base in candidateBases where inspectPathWithLstat(base.path) == .directory {
+                newlyStamped += stampSQLiteFilesInDirectory(base, fileManager: fm)
+                for relativeSubdir in chromiumLevelDBSubdirectories {
+                    let subdir = base.appending(path: relativeSubdir, directoryHint: .isDirectory)
+                    if inspectPathWithLstat(subdir.path) == .directory {
+                        newlyStamped += stampLevelDBDirectory(subdir, maxDepth: 4, fileManager: fm)
+                    }
+                }
+            }
+        }
+        return newlyStamped
+    }
+
+    private static func stampSQLiteFilesInDirectory(_ directory: URL, fileManager: FileManager) -> Int {
+        guard let entries = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
+            return 0
+        }
+        let entrySet = Set(entries)
+        var count = 0
+        for name in entries {
+            let hasSidecarSuffix = chromiumSQLiteSidecarSuffixes.contains { name.hasSuffix($0) }
+            let hasSidecarSibling = entrySet.contains(name + "-wal")
+                || entrySet.contains(name + "-shm")
+                || entrySet.contains(name + "-journal")
+            guard hasSidecarSuffix || hasSidecarSibling || chromiumSQLiteFilenames.contains(name) else {
+                continue
+            }
+            let path = directory.appending(path: name, directoryHint: .notDirectory).path
+            if stampFileIfNeeded(path) {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private static func stampLevelDBDirectory(
+        _ directory: URL,
+        maxDepth: Int,
+        fileManager: FileManager
+    ) -> Int {
+        guard maxDepth >= 0,
+              let entries = try? fileManager.contentsOfDirectory(atPath: directory.path) else {
+            return 0
+        }
+        var count = 0
+        for name in entries {
+            let entryURL = directory.appending(path: name, directoryHint: .notDirectory)
+            let kind = inspectPathWithLstat(entryURL.path)
+            if kind == .directory {
+                guard maxDepth > 0 else { continue }
+                count += stampLevelDBDirectory(entryURL, maxDepth: maxDepth - 1, fileManager: fileManager)
+            } else if kind == .regularFile {
+                let isLockable = (name == "LOCK")
+                    || name.hasSuffix(".ldb")
+                    || name.hasPrefix("MANIFEST")
+                if isLockable, stampFileIfNeeded(entryURL.path) {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    private static func stampFileIfNeeded(_ path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        let key = StampedInode(device: Int64(st.st_dev), inode: UInt64(st.st_ino))
+        let inserted = stampedChromiumInodes.withLock { cache in
+            cache.insert(key).inserted
+        }
+        guard inserted else { return false }
+        var one: UInt8 = 1
+        _ = path.withCString { cPath in
+            setxattr(cPath, suspendLockedXattrName, &one, 1, 0, 0)
+        }
+        return true
     }
 
     /// Resolves the companion advisory lock path inside `<CuriumSupportRoot>`

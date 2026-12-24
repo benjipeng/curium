@@ -36,6 +36,7 @@ actor CuriumTransferStore {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private var protectedInodes: [String: UInt64] = [:]
+    private var hasUncheckpointedWrites = false
     private var lastPersistedAtByID: [String: ContinuousClock.Instant] = [:]
     private var lastPersistedPhaseByID: [String: CuriumTransferPhase] = [:]
 
@@ -122,7 +123,8 @@ actor CuriumTransferStore {
         try Self.exec(handle, sql: "PRAGMA synchronous = NORMAL;")
         try Self.exec(handle, sql: "PRAGMA busy_timeout = 5000;")
         try Self.exec(handle, sql: "PRAGMA journal_size_limit = 8388608;")
-        try Self.migrateSchemaIfNeeded(handle)
+        let didMigrate = try Self.migrateSchemaIfNeeded(handle)
+        self.hasUncheckpointedWrites = didMigrate
 
         let upsertSQL = """
             INSERT INTO curium_transfers (
@@ -243,7 +245,9 @@ actor CuriumTransferStore {
 
         bindUpsertStatement(stmt, record: normalized, encoded: encoded)
         let rc = sqlite3_step(stmt)
-        if rc != SQLITE_DONE, let db {
+        if rc == SQLITE_DONE {
+            hasUncheckpointedWrites = true
+        } else if let db {
             let msg = String(cString: sqlite3_errmsg(db))
             Self.log.error("Transfer upsert failed (SQLite \(rc)): \(msg, privacy: .public)")
         }
@@ -290,7 +294,10 @@ actor CuriumTransferStore {
         defer { sqlite3_finalize(stmt) }
 
         sqlite3_bind_text(stmt, 1, id, -1, Self.sqliteTransient)
-        _ = sqlite3_step(stmt)
+        let rc = sqlite3_step(stmt)
+        if rc == SQLITE_DONE, sqlite3_changes(db) > 0 {
+            hasUncheckpointedWrites = true
+        }
         lastPersistedAtByID.removeValue(forKey: id)
         lastPersistedPhaseByID.removeValue(forKey: id)
         ensureWALSidecarProtection(force: false)
@@ -334,15 +341,19 @@ actor CuriumTransferStore {
             sqlite3_clear_bindings(stmt)
         }
         _ = try? Self.exec(db, sql: "COMMIT;")
+        hasUncheckpointedWrites = true
         ensureWALSidecarProtection(force: false)
         return updates.count
     }
 
     /// Truncates the SQLite WAL cleanly into the main database file and re-stamps
     /// `com.apple.runningboard.can-suspend-locked` on `.sqlite3`, `-wal`, and `-shm`.
+    /// Skips redundant truncate and forced `setxattr` syscalls when no writes occurred
+    /// since the last successful checkpoint.
     @discardableResult
     func checkpointTruncate() -> Bool {
         guard let db else { return false }
+        guard hasUncheckpointedWrites else { return true }
         if let upsertStmt {
             sqlite3_reset(upsertStmt)
             sqlite3_clear_bindings(upsertStmt)
@@ -356,7 +367,9 @@ actor CuriumTransferStore {
             &logFrames,
             &checkpointedFrames
         )
-        if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
+        if rc == SQLITE_OK {
+            hasUncheckpointedWrites = false
+        } else if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
             _ = sqlite3_wal_checkpoint_v2(
                 db,
                 nil,
@@ -478,7 +491,7 @@ actor CuriumTransferStore {
         unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     }
 
-    private static func migrateSchemaIfNeeded(_ db: OpaquePointer) throws {
+    private static func migrateSchemaIfNeeded(_ db: OpaquePointer) throws -> Bool {
         var version: Int32 = 0
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, nil) == SQLITE_OK,
@@ -512,7 +525,9 @@ actor CuriumTransferStore {
                 PRAGMA user_version = 1;
                 COMMIT;
                 """)
+            return true
         }
+        return false
     }
 
     private func ensureWALSidecarProtection(force: Bool) {

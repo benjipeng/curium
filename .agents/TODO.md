@@ -21,6 +21,10 @@ the pinned engine first, translate to `patches/` once proven.
   Deferred from Kernel 44 to avoid `ios_api_json_strings` codegen churn; batch into the next engine wave.
 - [ ] **Track `UIWindow` appearance override in `0021-ios-sideload-dark-mode.patch` (next engine wave).**
   Read the active `UIWindow.traitCollection.userInterfaceStyle` (in addition to `UIWindowScene`) inside `OsSettingsProviderIOS::ScenesAreDark()` so Blink's `prefers-color-scheme` follows Curium's independent App Appearance override without restarting.
+- [ ] **Stamp `com.apple.runningboard.can-suspend-locked` in Chromium storage layers on `IS_IOS` (next engine wave).**
+  Stamp the xattr on file open/lock in `sql::Database` (DB + `-wal`/`-shm`/`-journal`), LevelDB `Env` `LockFile`, and `base::File::Lock` on `IS_IOS`. Exit condition: retire the downstream background `(dev_t, ino_t)`-cached inode scan bridge in `CuriumFingerprintProfileStorage.stampChromiumSuspendLockedAttributes` once `Kernel.lock` repins to this wave.
+- [ ] **Bound generated code cache & evaluate disabling Chromium `History` SQLite (next engine wave).**
+  Cap `GetGeneratedCodeCacheSettings` in `IOSContentBrowserClient` (`patches/0026`), and evaluate setting `prefs::kSavingBrowserHistoryDisabled = true` (`patches/0046`) if visited-link coloring and extensions do not require Chromium's duplicate `History` SQLite DB alongside `curium.sqlite`.
 
 ## Live Hooks
 
@@ -29,7 +33,7 @@ Permanent shell-side runtime guards in `Curium/Engine/CuriumRuntime.m` (all temp
 | Hook | Effect | Exit |
 | --- | --- | --- |
 | `CrIOSEngineBootstrap` launch, hot-swap & policy bridge | Probes `EngineContract` v4 capabilities, configures bounded launch JSON (schema v1..3; `EngineContract` v4 accepts 1..4) before `ChromeMain` (failing closed on rejection), drives hot runtime privacy policy (`policySchemaVersion: 1`, `applyRuntimePolicyJSON:error:`) and zero-restart `switchToProfile`. | Permanent shell ↔ engine contract. |
-| `-[NSProcessInfo arguments]` | Adds launch switches: Google features off, `--disable-sync`, JIT mode, Skia Graphite off on Simulator, desktop zero-touch macOS switches (`--touch-events=disabled`, `--disable-blink-features=TouchEventFeatureDetection`, `--enable-blink-features=KeyboardLock`, `--js-flags=--max-old-space-size=2048`), and legacy Kernel 39–42 fallbacks. | Permanent channel. |
+| `-[NSProcessInfo arguments]` | Adds launch switches: Google features off, `--disable-sync`, bounded caches (`--disk-cache-size=104857600`, `--media-cache-size=67108864`), `--disable-breakpad`, `--disable-metrics`, `--disable-metrics-reporting`, JIT mode, Skia Graphite off on Simulator, desktop zero-touch macOS switches (`--touch-events=disabled`, `--disable-blink-features=TouchEventFeatureDetection`, `--enable-blink-features=KeyboardLock`, `--js-flags=--max-old-space-size=2048`), and legacy Kernel 39–42 fallbacks. | Permanent channel. |
 | `V8IOSJitPrepareForProcess` pre-`ChromeMain` probe | Prepares V8's iOS TXM / Simulator JIT pool before Crashpad installs exception handlers. | Permanent: shell-controlled JIT preference. |
 | `+[MetricsMediator logLaunchMetricsWithStartupInformation:connectedScenes:]` | No-op. Launch metrics walk Chrome's tab model for uploads Curium never makes. | None planned. |
 

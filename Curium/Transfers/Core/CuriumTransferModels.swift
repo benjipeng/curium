@@ -165,6 +165,8 @@ struct CuriumHLSCheckpoint: Codable, Hashable, Sendable {
     var preloadedPlaylistText: String?
     var audioCompletedSegments: Int
     var audioContiguousByteOffset: Int64
+    var videoPrefixFingerprint: String?
+    var audioPrefixFingerprint: String?
 
     init(
         playlistURL: URL,
@@ -176,7 +178,9 @@ struct CuriumHLSCheckpoint: Codable, Hashable, Sendable {
         isFMP4: Bool = false,
         preloadedPlaylistText: String? = nil,
         audioCompletedSegments: Int = 0,
-        audioContiguousByteOffset: Int64 = 0
+        audioContiguousByteOffset: Int64 = 0,
+        videoPrefixFingerprint: String? = nil,
+        audioPrefixFingerprint: String? = nil
     ) {
         self.playlistURL = playlistURL
         self.audioPlaylistURL = audioPlaylistURL
@@ -188,6 +192,8 @@ struct CuriumHLSCheckpoint: Codable, Hashable, Sendable {
         self.preloadedPlaylistText = preloadedPlaylistText
         self.audioCompletedSegments = max(0, audioCompletedSegments)
         self.audioContiguousByteOffset = max(0, audioContiguousByteOffset)
+        self.videoPrefixFingerprint = videoPrefixFingerprint
+        self.audioPrefixFingerprint = audioPrefixFingerprint
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -201,6 +207,8 @@ struct CuriumHLSCheckpoint: Codable, Hashable, Sendable {
         case preloadedPlaylistText
         case audioCompletedSegments
         case audioContiguousByteOffset
+        case videoPrefixFingerprint
+        case audioPrefixFingerprint
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +223,8 @@ struct CuriumHLSCheckpoint: Codable, Hashable, Sendable {
         preloadedPlaylistText = try container.decodeIfPresent(String.self, forKey: .preloadedPlaylistText)
         audioCompletedSegments = max(0, try container.decodeIfPresent(Int.self, forKey: .audioCompletedSegments) ?? 0)
         audioContiguousByteOffset = max(0, try container.decodeIfPresent(Int64.self, forKey: .audioContiguousByteOffset) ?? 0)
+        videoPrefixFingerprint = try container.decodeIfPresent(String.self, forKey: .videoPrefixFingerprint)
+        audioPrefixFingerprint = try container.decodeIfPresent(String.self, forKey: .audioPrefixFingerprint)
     }
 }
 

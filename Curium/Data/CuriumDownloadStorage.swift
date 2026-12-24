@@ -681,18 +681,25 @@ enum CuriumDownloadStorage {
         try? FileManager.default.removeItem(at: target)
     }
 
-    /// Sweeps orphaned transfer staging directories not tracked by any active or paused record.
+    static let defaultFailedStagingTTLSeconds: TimeInterval = 7 * 86_400
+
+    /// Sweeps orphaned transfer staging directories not tracked by any active or paused record,
+    /// and evicts `.failed` staging directories older than `failedStalenessTTLSeconds` (7 days)
+    /// based on the newest modification timestamp of the directory or its staged files.
     nonisolated static func cleanupOrphanedDurableTransferStaging(
         preservingDirectoryNames: Set<String>,
+        failedDirectoryNames: Set<String> = [],
         stagingRoot: URL? = nil,
-        minimumAgeSeconds: TimeInterval = 60
+        minimumAgeSeconds: TimeInterval = 60,
+        failedStalenessTTLSeconds: TimeInterval = defaultFailedStagingTTLSeconds
     ) {
         guard let root = try? stagingRoot ?? durableTransferStagingRoot() else { return }
         let fm = FileManager.default
+        let dateKeys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey]
         guard !isSymbolicLink(atPath: root.path),
               let entries = try? fm.contentsOfDirectory(
                 at: root,
-                includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey],
+                includingPropertiesForKeys: dateKeys,
                 options: [.skipsHiddenFiles]
               ) else {
             return
@@ -702,9 +709,40 @@ enum CuriumDownloadStorage {
             let name = entry.lastPathComponent
             guard !preservingDirectoryNames.contains(name),
                   !isSymbolicLink(atPath: entry.path) else { continue }
+
+            var latestModified: Date?
+            if let values = try? entry.resourceValues(forKeys: Set(dateKeys)) {
+                latestModified = values.contentModificationDate ?? values.creationDate
+            }
+
+            if failedDirectoryNames.contains(name) {
+                if let children = try? fm.contentsOfDirectory(
+                    at: entry,
+                    includingPropertiesForKeys: dateKeys,
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for child in children where !isSymbolicLink(atPath: child.path) {
+                        if let values = try? child.resourceValues(forKeys: Set(dateKeys)),
+                           let childDate = values.contentModificationDate ?? values.creationDate {
+                            if let current = latestModified {
+                                if childDate > current { latestModified = childDate }
+                            } else {
+                                latestModified = childDate
+                            }
+                        }
+                    }
+                }
+                guard failedStalenessTTLSeconds >= 0,
+                      let modified = latestModified,
+                      now.timeIntervalSince(modified) >= failedStalenessTTLSeconds else {
+                    continue
+                }
+                try? fm.removeItem(at: entry)
+                continue
+            }
+
             if minimumAgeSeconds > 0,
-               let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
-               let modified = values.contentModificationDate ?? values.creationDate,
+               let modified = latestModified,
                now.timeIntervalSince(modified) < minimumAgeSeconds {
                 continue
             }

@@ -256,6 +256,14 @@ static NSArray<NSString *> *CuriumBuildArguments(NSArray<NSString *> *base,
         @"AimEnabled,AimServerEligibilityEnabled,AimServerRequestOnStartupEnabled,"
         @"TranslateRankerQuery,TranslateRankerEnforcement");
 
+    // Bound Blink disk caches and disable Breakpad/metrics reporting switches
+    // to reduce flash write churn on mobile storage.
+    changed |= CuriumSetDefaultSwitchValue(args, @"--disk-cache-size", @"104857600");
+    changed |= CuriumSetDefaultSwitchValue(args, @"--media-cache-size", @"67108864");
+    changed |= CuriumAddSwitch(args, @"--disable-breakpad");
+    changed |= CuriumAddSwitch(args, @"--disable-metrics");
+    changed |= CuriumAddSwitch(args, @"--disable-metrics-reporting");
+
     // Enable only after vendoring an engine with patch 0096. Build 32
     // dereferences a missing SyncService at launch with this switch.
     if (supportsDisableSync) {

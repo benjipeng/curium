@@ -16,6 +16,7 @@ enum CuriumTransferRefreshError: LocalizedError, Equatable, Sendable {
     case lastModifiedMismatch(expected: String, actual: String)
     case hlsLiveStreamNotResumable
     case hlsFormatMismatch
+    case hlsPrefixFingerprintMismatch
     case hlsSegmentCountMismatch(expected: Int, actual: Int)
     case hlsVariantAmbiguous
     case probeFailed(String)
@@ -45,6 +46,8 @@ enum CuriumTransferRefreshError: LocalizedError, Equatable, Sendable {
             return "The new playlist is a live stream and cannot resume a VOD download. Your partial stream was not modified."
         case .hlsFormatMismatch:
             return "The new HLS playlist uses a different container format (fMP4 vs MPEG-TS). Your partial stream was not modified."
+        case .hlsPrefixFingerprintMismatch:
+            return "The new HLS playlist does not match the already downloaded segments. Your partial stream was not modified."
         case .hlsSegmentCountMismatch(let expected, let actual):
             return "HLS segment count mismatch: expected \(expected) segments, but the new playlist has \(actual). Your partial stream was not modified."
         case .hlsVariantAmbiguous:
@@ -202,6 +205,7 @@ final class CuriumTransferCoordinator {
         let persisted = await store.loadAll()
 
         var preservedStagingDirs: Set<String> = []
+        var failedStagingDirs: Set<String> = []
         let hasPendingExternalFolder = CuriumDownloadsFolderManager.shared.isResolving
             || CuriumDownloadsFolderManager.shared.status.needsHostGrant
             || (CuriumDownloadsFolderManager.loadRecord() != nil
@@ -252,7 +256,7 @@ final class CuriumTransferCoordinator {
                 if normalizedRecord.phase == .paused {
                     preservedStagingDirs.insert(normalizedRecord.stagingDirectoryName)
                 } else if normalizedRecord.receivedBytes > 0 {
-                    preservedStagingDirs.insert(normalizedRecord.stagingDirectoryName)
+                    failedStagingDirs.insert(normalizedRecord.stagingDirectoryName)
                 }
                 let item = makeHydratedItem(from: normalizedRecord, savedURL: nil)
                 itemsByID[normalizedRecord.id] = item
@@ -278,9 +282,11 @@ final class CuriumTransferCoordinator {
 
         let stagingRootOverride = environment.stagingRootOverride
         let preserved = preservedStagingDirs
+        let failedDirs = failedStagingDirs
         Task.detached(priority: .utility) {
             CuriumDownloadStorage.cleanupOrphanedDurableTransferStaging(
                 preservingDirectoryNames: preserved,
+                failedDirectoryNames: failedDirs,
                 stagingRoot: stagingRootOverride,
                 minimumAgeSeconds: 60
             )
@@ -1074,6 +1080,7 @@ final class CuriumTransferCoordinator {
         }
 
         var combinedSegmentCount = parsedVideoEngine.segments.count
+        var parsedAudioEngineForRefresh: CuriumHLSTransferEngine.ParsedMediaPlaylist?
         if let audioURL = finalAudioURL {
             let audioHeaders = CrossOriginRedirectAuthStripper.stripCrossOriginAuthHeaders(
                 from: probeHeaders,
@@ -1108,12 +1115,50 @@ final class CuriumTransferCoordinator {
             guard !parsedAudioEngine.segments.isEmpty else {
                 throw CuriumTransferRefreshError.probeFailed("HLS audio playlist contained zero playable segments.")
             }
+            parsedAudioEngineForRefresh = parsedAudioEngine
             combinedSegmentCount += parsedAudioEngine.segments.count
         }
 
         if hasCompletedSegments, let cp = existingCP {
             guard parsedVideoEngine.isFragmentedMP4 == cp.isFMP4 else {
                 throw CuriumTransferRefreshError.hlsFormatMismatch
+            }
+            if cp.completedSegments > 0 {
+                guard parsedVideoEngine.segments.count >= cp.completedSegments else {
+                    throw CuriumTransferRefreshError.hlsSegmentCountMismatch(
+                        expected: cp.completedSegments,
+                        actual: parsedVideoEngine.segments.count
+                    )
+                }
+                if let expectedVideoFP = cp.videoPrefixFingerprint {
+                    let actualVideoFP = CuriumHLSPrefixFingerprint.compute(
+                        playlist: parsedVideoEngine,
+                        completedSegments: cp.completedSegments
+                    )
+                    guard actualVideoFP == expectedVideoFP else {
+                        throw CuriumTransferRefreshError.hlsPrefixFingerprintMismatch
+                    }
+                }
+            }
+            if cp.audioCompletedSegments > 0 {
+                guard let parsedAudioEngine = parsedAudioEngineForRefresh else {
+                    throw CuriumTransferRefreshError.hlsFormatMismatch
+                }
+                guard parsedAudioEngine.segments.count >= cp.audioCompletedSegments else {
+                    throw CuriumTransferRefreshError.hlsSegmentCountMismatch(
+                        expected: cp.audioCompletedSegments,
+                        actual: parsedAudioEngine.segments.count
+                    )
+                }
+                if let expectedAudioFP = cp.audioPrefixFingerprint {
+                    let actualAudioFP = CuriumHLSPrefixFingerprint.compute(
+                        playlist: parsedAudioEngine,
+                        completedSegments: cp.audioCompletedSegments
+                    )
+                    guard actualAudioFP == expectedAudioFP else {
+                        throw CuriumTransferRefreshError.hlsPrefixFingerprintMismatch
+                    }
+                }
             }
             let expectedTotal = cp.totalSegments ?? initialRecord.totalSegments
             if let expectedTotal, expectedTotal > 0 {
@@ -1368,6 +1413,8 @@ final class CuriumTransferCoordinator {
                     cp.contiguousByteOffset = 0
                     cp.audioCompletedSegments = 0
                     cp.audioContiguousByteOffset = 0
+                    cp.videoPrefixFingerprint = nil
+                    cp.audioPrefixFingerprint = nil
                     record.hlsCheckpoint = cp
                 }
                 item.resetProgressForFreshRestart()
@@ -1883,7 +1930,12 @@ final class CuriumTransferCoordinator {
             } else if stopIntentsByID[id] == .cancel || blinkTask.state == .cancelled {
                 handleCancelledOutcome(for: item, meter: meter)
             } else {
-                handleFailedOutcome(for: item, message: error.localizedDescription, meter: meter)
+                handleFailedOutcome(
+                    for: item,
+                    message: error.localizedDescription,
+                    meter: meter,
+                    deleteStaging: Self.isTerminalNonResumableError(error)
+                )
             }
         }
     }
@@ -2186,10 +2238,16 @@ final class CuriumTransferCoordinator {
             } else if stopIntentsByID[id] == .cancel {
                 handleCancelledOutcome(for: item, meter: meter)
             } else {
-                if let latest = latestBox.latest {
+                let isTerminal = Self.isTerminalNonResumableError(error)
+                if !isTerminal, let latest = latestBox.latest {
                     syncPausedRangeSlices(latest, transferID: id, item: item)
                 }
-                handleFailedOutcome(for: item, message: error.localizedDescription, meter: meter)
+                handleFailedOutcome(
+                    for: item,
+                    message: error.localizedDescription,
+                    meter: meter,
+                    deleteStaging: isTerminal
+                )
             }
         }
     }
@@ -2407,7 +2465,9 @@ final class CuriumTransferCoordinator {
                     contiguousByteOffset: cp.contiguousByteOffset,
                     audioCompletedSegments: cp.audioCompletedSegments,
                     audioContiguousByteOffset: cp.audioContiguousByteOffset,
-                    isFMP4: cp.isFMP4
+                    isFMP4: cp.isFMP4,
+                    videoPrefixFingerprint: cp.videoPrefixFingerprint,
+                    audioPrefixFingerprint: cp.audioPrefixFingerprint
                 )
             }
 
@@ -2420,6 +2480,8 @@ final class CuriumTransferCoordinator {
                     cp.contiguousByteOffset = 0
                     cp.audioCompletedSegments = 0
                     cp.audioContiguousByteOffset = 0
+                    cp.videoPrefixFingerprint = nil
+                    cp.audioPrefixFingerprint = nil
                     record.hlsCheckpoint = cp
                 }
                 item.resetBytesForFreshRestart()
@@ -2484,7 +2546,8 @@ final class CuriumTransferCoordinator {
             } else if stopIntentsByID[id] == .cancel {
                 handleCancelledOutcome(for: item, meter: meter)
             } else {
-                if let latest = latestBox.latest {
+                let isTerminal = Self.isTerminalNonResumableError(error)
+                if !isTerminal, let latest = latestBox.latest {
                     syncHLSCheckpoint(from: latest, transferID: id)
                     if var record = recordsByID[id] {
                         record.receivedBytes = latest.receivedBytes
@@ -2506,7 +2569,12 @@ final class CuriumTransferCoordinator {
                         elapsedSeconds: meter.elapsedSeconds
                     )
                 }
-                handleFailedOutcome(for: item, message: error.localizedDescription, meter: meter)
+                handleFailedOutcome(
+                    for: item,
+                    message: error.localizedDescription,
+                    meter: meter,
+                    deleteStaging: isTerminal
+                )
             }
         }
     }
@@ -2583,6 +2651,8 @@ final class CuriumTransferCoordinator {
             cp.audioCompletedSegments = rs.audioCompletedSegments
             cp.audioContiguousByteOffset = rs.audioContiguousByteOffset
             cp.isFMP4 = rs.isFMP4
+            cp.videoPrefixFingerprint = rs.videoPrefixFingerprint
+            cp.audioPrefixFingerprint = rs.audioPrefixFingerprint
             record.hlsCheckpoint = cp
         }
         recordsByID[transferID] = record
@@ -2799,12 +2869,33 @@ final class CuriumTransferCoordinator {
     private func handleFailedOutcome(
         for item: CuriumDownload,
         message: String,
-        meter: CuriumThroughputMeter?
+        meter: CuriumThroughputMeter?,
+        deleteStaging: Bool = false
     ) {
         meter?.markPaused()
         let elapsed = meter?.elapsedSeconds ?? item.elapsedSeconds
+        if deleteStaging {
+            item.resetBytesForFreshRestart()
+        }
         item.markFailed(message: message, elapsedSeconds: elapsed)
         if var record = recordsByID[item.id] {
+            if deleteStaging {
+                cleanupStagingDirectory(named: record.stagingDirectoryName)
+                record.receivedBytes = 0
+                record.slices = []
+                record.completedSegments = 0
+                record.totalSegments = nil
+                record.estimatedTotalBytes = nil
+                if var cp = record.hlsCheckpoint {
+                    cp.completedSegments = 0
+                    cp.contiguousByteOffset = 0
+                    cp.audioCompletedSegments = 0
+                    cp.audioContiguousByteOffset = 0
+                    cp.videoPrefixFingerprint = nil
+                    cp.audioPrefixFingerprint = nil
+                    record.hlsCheckpoint = cp
+                }
+            }
             record.phase = .failed
             record.activeLanes = 0
             record.failureMessage = message
@@ -2814,6 +2905,34 @@ final class CuriumTransferCoordinator {
             persistImmediate(record)
         }
         host.syncBackgroundKeepAlive()
+    }
+
+    private nonisolated static func isTerminalNonResumableError(_ error: any Error) -> Bool {
+        if let rangeErr = error as? CuriumRangeTransferError {
+            switch rangeErr {
+            case .httpStatus(let code):
+                return code == 404 || code == 410
+            case .disallowedURLScheme, .blockedPrivateNetworkHost:
+                return true
+            default:
+                return false
+            }
+        }
+        if let hlsErr = error as? CuriumHLSError {
+            switch hlsErr {
+            case .httpStatusError(let code, _):
+                return code == 404 || code == 410
+            case .drmUnsupported, .emptyPlaylist, .invalidPlaylist,
+                 .disallowedURLScheme, .blockedPrivateNetworkHost:
+                return true
+            default:
+                return false
+            }
+        }
+        if error is CuriumMediaMuxError || error is CuriumNativeMP4Remuxer.RemuxError {
+            return true
+        }
+        return false
     }
 
     // MARK: - Persistence & Staging Helpers

@@ -1831,6 +1831,9 @@ enum CuriumDarkModeExtension {
     ) throws {
         let data = try snapshot.jsonData()
         let configURL = extensionDir.appending(path: runtimeConfigFileName, directoryHint: .notDirectory)
+        if (try? Data(contentsOf: configURL)) == data {
+            return
+        }
         try data.write(to: configURL, options: .atomic)
     }
 

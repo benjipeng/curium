@@ -666,7 +666,7 @@ private final class CuriumSQLite {
             return true
         }
         guard mode.lowercased() == "wal" else { throw Failure(code: SQLITE_ERROR, message: "Could not enable WAL") }
-        try execute("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
+        try execute("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA journal_size_limit = 8388608;")
         try check(sqlite3_create_function_v2(handle, "curium_fold", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, values in
             guard let value = values?[0], let bytes = sqlite3_value_text(value) else {
                 sqlite3_result_null(context)

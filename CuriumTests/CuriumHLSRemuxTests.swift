@@ -436,6 +436,216 @@ struct CuriumHLSRemuxTests {
         #expect(serverState.snapshotAndResetRequests().count == 1)
     }
 
+    @Test("CuriumHLSPrefixFingerprint ignores rotating signing params, preserves identity params, and fails closed on mismatch")
+    func hlsPrefixFingerprintInvarianceAndFailClosed() throws {
+        let baseA = URL(string: "https://CDN-A.Example.COM:8443/hls/index.m3u8")!
+        let baseB = URL(string: "https://cdn-a.example.com:8443/hls/index.m3u8")!
+        let baseDifferentPort = URL(string: "https://cdn-a.example.com:9443/hls/index.m3u8")!
+
+        let signedManifestA = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-MEDIA-SEQUENCE:42
+        #EXT-X-MAP:URI="init.mp4?id=101&token=aaa&expires=1700000000&X-Amz-Signature=sig1&X-Amz-Expires=300",BYTERANGE="512@0"
+        #EXT-X-KEY:METHOD=AES-128,URI="key.php?kid=7&sig=old&hdnts=exp=1~hmac=111",IV=0x00000000000000000000000000000001
+        #EXTINF:4.0,
+        seg0.m4s?id=0&access_token=t1&policy=p1&key-pair-id=kp1&awsaccesskeyid=ak1&X-Amz-Date=20261224T000000Z&X-Amz-Credential=cred1&X-Amz-Security-Token=sec1
+        #EXTINF:4.0,
+        seg1.m4s?id=1&auth=a1&signature=s1&hmac=h1&exp=999
+        #EXT-X-ENDLIST
+        """
+
+        // Identical content with rotated signing params, uppercase host, and reordered query items.
+        let resignedManifestB = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-MEDIA-SEQUENCE:42
+        #EXT-X-MAP:URI="init.mp4?X-Amz-Expires=900&X-Amz-Signature=sig2&expires=1800000000&token=bbb&id=101",BYTERANGE="512@0"
+        #EXT-X-KEY:METHOD=AES-128,URI="key.php?hdnts=exp=2~hmac=222&sig=new&kid=7",IV=0x00000000000000000000000000000001
+        #EXTINF:4.0,
+        seg0.m4s?X-Amz-Security-Token=sec2&X-Amz-Credential=cred2&X-Amz-Date=20261225T000000Z&awsaccesskeyid=ak2&key-pair-id=kp2&policy=p2&access_token=t2&id=0
+        #EXTINF:4.0,
+        seg1.m4s?exp=1111&hmac=h2&signature=s2&auth=a2&id=1
+        #EXT-X-ENDLIST
+        """
+
+        let parsedA = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: signedManifestA, baseURL: baseA)
+        let parsedB = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: resignedManifestB, baseURL: baseB)
+        let fpA = CuriumHLSPrefixFingerprint.compute(playlist: parsedA, completedSegments: 2)
+        let fpB = CuriumHLSPrefixFingerprint.compute(playlist: parsedB, completedSegments: 2)
+        #expect(fpA == fpB, "Rotating CDN signing params and host casing must not invalidate resume fingerprint")
+
+        // Explicit port change must mismatch.
+        let parsedPort = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: signedManifestA, baseURL: baseDifferentPort)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedPort, completedSegments: 2) != fpA)
+
+        // Identity query param change (kid= / id=) must mismatch.
+        let differentKid = signedManifestA.replacingOccurrences(of: "kid=7", with: "kid=8")
+        let parsedKid = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: differentKid, baseURL: baseA)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedKid, completedSegments: 2) != fpA)
+
+        let differentSegID = signedManifestA.replacingOccurrences(of: "id=0", with: "id=9")
+        let parsedSegID = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: differentSegID, baseURL: baseA)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedSegID, completedSegments: 2) != fpA)
+
+        // #EXT-X-MAP byte-range change must mismatch.
+        let differentMapRange = signedManifestA.replacingOccurrences(of: "BYTERANGE=\"512@0\"", with: "BYTERANGE=\"1024@0\"")
+        let parsedMapRange = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: differentMapRange, baseURL: baseA)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedMapRange, completedSegments: 2) != fpA)
+
+        // #EXT-X-KEY IV change must mismatch.
+        let differentIV = signedManifestA.replacingOccurrences(
+            of: "IV=0x00000000000000000000000000000001",
+            with: "IV=0x00000000000000000000000000000002"
+        )
+        let parsedIV = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: differentIV, baseURL: baseA)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedIV, completedSegments: 2) != fpA)
+
+        // #EXT-X-MEDIA-SEQUENCE shift must mismatch.
+        let differentSeq = signedManifestA.replacingOccurrences(of: "#EXT-X-MEDIA-SEQUENCE:42", with: "#EXT-X-MEDIA-SEQUENCE:43")
+        let parsedSeq = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: differentSeq, baseURL: baseA)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedSeq, completedSegments: 2) != fpA)
+
+        // fMP4 vs MPEG-TS container mismatch must mismatch.
+        let tsManifest = """
+        #EXTM3U
+        #EXT-X-MEDIA-SEQUENCE:42
+        #EXTINF:4.0,
+        seg0.ts
+        #EXTINF:4.0,
+        seg1.ts
+        #EXT-X-ENDLIST
+        """
+        let parsedTS = try CuriumHLSTransferEngine.parseMediaPlaylist(manifestText: tsManifest, baseURL: baseA)
+        #expect(!parsedTS.isFragmentedMP4)
+        #expect(parsedA.isFragmentedMP4)
+        #expect(CuriumHLSPrefixFingerprint.compute(playlist: parsedTS, completedSegments: 2) != fpA)
+
+        // Legacy persisted records without fingerprint fields must decode cleanly.
+        let legacyResumeJSON = Data(#"{"completedSegments":3,"contiguousByteOffset":4096,"isFMP4":true}"#.utf8)
+        let decodedResume = try JSONDecoder().decode(CuriumHLSResumeState.self, from: legacyResumeJSON)
+        #expect(decodedResume.completedSegments == 3)
+        #expect(decodedResume.contiguousByteOffset == 4096)
+        #expect(decodedResume.isFMP4)
+        #expect(decodedResume.videoPrefixFingerprint == nil)
+        #expect(decodedResume.audioPrefixFingerprint == nil)
+
+        let legacyCheckpointJSON = Data(#"{"playlistURL":"https://cdn-a.example.com/hls/index.m3u8","completedSegments":2,"isFMP4":false}"#.utf8)
+        let decodedCheckpoint = try JSONDecoder().decode(CuriumHLSCheckpoint.self, from: legacyCheckpointJSON)
+        #expect(decodedCheckpoint.videoPrefixFingerprint == nil)
+        #expect(decodedCheckpoint.audioPrefixFingerprint == nil)
+    }
+
+    @Test("CuriumHLSTransferEngine truncates stale .part and restarts from segment 0 when prefix fingerprint or isFMP4 mismatches")
+    func hlsEngineFailsClosedAndTruncatesOnFingerprintOrFormatMismatch() async throws {
+        var initPlain = Data([
+            0x00, 0x00, 0x00, 0x18,
+            0x66, 0x74, 0x79, 0x70,
+            0x69, 0x73, 0x6F, 0x6D,
+            0x00, 0x00, 0x02, 0x00,
+            0x69, 0x73, 0x6F, 0x6D,
+            0x69, 0x73, 0x6F, 0x36,
+        ])
+        initPlain.append(Self.deterministicBytes(seed: 0x51, count: 512))
+        let seg0 = Self.deterministicBytes(seed: 0x52, count: 2048)
+        let seg1 = Self.deterministicBytes(seed: 0x53, count: 2048)
+
+        let playlistText = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-TARGETDURATION:4
+        #EXT-X-MEDIA-SEQUENCE:10
+        #EXT-X-MAP:URI="init.mp4"
+        #EXTINF:4.0,
+        seg0.m4s
+        #EXTINF:4.0,
+        seg1.m4s
+        #EXT-X-ENDLIST
+        """
+
+        let serverState = LoopbackHLSServerState()
+        let server = try LoopbackHTTPServer { request in
+            serverState.record(request: request)
+            switch request.path {
+            case "/fp/index.m3u8":
+                return .ok(Data(playlistText.utf8), contentType: "application/vnd.apple.mpegurl")
+            case "/fp/init.mp4":
+                return .ok(initPlain, contentType: "video/mp4")
+            case "/fp/seg0.m4s":
+                return .ok(seg0, contentType: "video/iso.segment")
+            case "/fp/seg1.m4s":
+                return .ok(seg1, contentType: "video/iso.segment")
+            default:
+                return LoopbackHTTPResponse(statusCode: 404, reason: "Not Found", body: Data())
+            }
+        }
+        defer { server.stop() }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appending(path: "curium-hls-fp-mismatch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let stagingDir = tempRoot.appending(path: "staging", directoryHint: .isDirectory)
+        let destinationURL = tempRoot.appending(path: "output.mp4", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let videoPartURL = stagingDir.appending(path: "video.part", directoryHint: .notDirectory)
+        let staleGarbage = Data(repeating: 0xEE, count: 16_384)
+        let manifestURL = URL(string: "http://127.0.0.1:\(server.port)/fp/index.m3u8")!
+        let engine = CuriumHLSTransferEngine()
+
+        // Case 1: Matching isFMP4, mismatched videoPrefixFingerprint -> restart from init + seg0.
+        try staleGarbage.write(to: videoPartURL)
+        let badFPUpdates = LockedBox<[CuriumHLSProgressUpdate]>([])
+        let badFPState = CuriumHLSResumeState(
+            completedSegments: 1,
+            totalSegments: 2,
+            contiguousByteOffset: Int64(initPlain.count + seg0.count),
+            isFMP4: true,
+            videoPrefixFingerprint: String(repeating: "0", count: 64)
+        )
+        let res1 = try await engine.download(
+            manifestURL: manifestURL,
+            stagingDirectoryURL: stagingDir,
+            destinationURL: destinationURL,
+            concurrency: 2,
+            resumeState: badFPState
+        ) { update in
+            badFPUpdates.withLock { $0.append(update) }
+        }
+        let reqs1 = serverState.snapshotAndResetRequests().map(\.path)
+        var expectedPayload = initPlain
+        expectedPayload.append(seg0)
+        expectedPayload.append(seg1)
+        #expect(reqs1.contains("/fp/init.mp4"))
+        #expect(reqs1.contains("/fp/seg0.m4s"))
+        #expect(reqs1.contains("/fp/seg1.m4s"))
+        #expect(badFPUpdates.value.contains { $0.completedSegments == 0 && $0.receivedBytes == 0 })
+        #expect(try Data(contentsOf: res1.outputFileURL) == expectedPayload)
+
+        // Case 2: Mismatched isFMP4 (even with nil legacy fingerprint) -> restart from init + seg0.
+        try? FileManager.default.removeItem(at: destinationURL)
+        try staleGarbage.write(to: videoPartURL)
+        let wrongFormatState = CuriumHLSResumeState(
+            completedSegments: 1,
+            totalSegments: 2,
+            contiguousByteOffset: Int64(initPlain.count + seg0.count),
+            isFMP4: false,
+            videoPrefixFingerprint: nil
+        )
+        let res2 = try await engine.download(
+            manifestURL: manifestURL,
+            stagingDirectoryURL: stagingDir,
+            destinationURL: destinationURL,
+            concurrency: 2,
+            resumeState: wrongFormatState
+        ) { _ in }
+        let reqs2 = serverState.snapshotAndResetRequests().map(\.path)
+        #expect(reqs2.contains("/fp/init.mp4"))
+        #expect(reqs2.contains("/fp/seg0.m4s"))
+        #expect(reqs2.contains("/fp/seg1.m4s"))
+        #expect(try Data(contentsOf: res2.outputFileURL) == expectedPayload)
+    }
+
     @Test("Blocked 3xx SSRF and disallowed-scheme redirects throw security errors instead of CancellationError")
     func blocked3xxRedirectsFailFastWithSecurityErrorInsteadOfCancellation() async throws {
         // 1. Real loopback HTTP 302 -> ftp://blocked.example/secret.m3u8 with a large body must

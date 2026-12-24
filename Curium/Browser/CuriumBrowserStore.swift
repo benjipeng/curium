@@ -905,6 +905,7 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
         cancelAllSnapshotCaptures()
         saveOpenTabsSession()
         transferCoordinator.checkpointStoreForBackground()
+        scheduleChromiumSuspendLockedStamp()
     }
 
     func handleSceneDidEnterBackground() {
@@ -915,12 +916,22 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
         cancelAllSnapshotCaptures()
         saveOpenTabsSession()
         transferCoordinator.checkpointStoreForBackground()
+        scheduleChromiumSuspendLockedStamp()
         backgroundEpoch += 1
         // Retain at most the active tab's thumbnail in background to minimize idle footprint.
         let keepID = activeTab?.id
         snapshotLRU.removeAll { $0 != keepID }
         for tab in tabs where tab.id != keepID {
             tab.clearSnapshot()
+        }
+    }
+
+    private func scheduleChromiumSuspendLockedStamp() {
+        let profileID = activeProfileID
+        let bgGuard = CuriumBackgroundStampGuard(name: "Curium.Chromium.SuspendLockedStamp")
+        Task.detached(priority: .utility) {
+            CuriumFingerprintProfileStorage.stampChromiumSuspendLockedAttributes(activeProfileID: profileID)
+            await bgGuard.end()
         }
     }
 
@@ -2282,5 +2293,31 @@ final class CuriumBrowserStore: NSObject, CrIOSBrowserHostDelegateV1 {
         guard force || currentExtTabID != lastExtensionTabID else { return }
         lastExtensionTabID = currentExtTabID
         extensions.scheduleContextRefresh(tabID: currentExtTabID)
+    }
+}
+
+@MainActor
+private final class CuriumBackgroundStampGuard {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.end()
+                }
+            } else {
+                Task { @MainActor in
+                    self?.end()
+                }
+            }
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        let id = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(id)
     }
 }

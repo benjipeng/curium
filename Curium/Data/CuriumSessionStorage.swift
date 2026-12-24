@@ -83,6 +83,14 @@ enum CuriumSessionStorage {
         }
 
         let clampedActive = min(max(0, mappedActiveIndex ?? activeIndex), filtered.count - 1)
+        if let existingData = try? Data(contentsOf: fileURL),
+           let existing = try? JSONDecoder().decode(CuriumSavedSession.self, from: existingData),
+           existing.version == 1,
+           existing.openTabURLs == filtered,
+           existing.activeTabIndex == clampedActive {
+            return
+        }
+
         let session = CuriumSavedSession(
             version: 1,
             openTabURLs: filtered,
