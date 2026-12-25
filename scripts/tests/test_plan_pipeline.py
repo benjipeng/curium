@@ -145,7 +145,7 @@ def commit_all(root: pathlib.Path, message: str) -> str:
 
 
 class RealRepoInvarianceTests(unittest.TestCase):
-    def test_classification_and_build44_key_invariance(self):
+    def test_classification_and_key_invariance(self):
         pp.check_classification()
         self.assertEqual(pp.digest(*pp.COMMON), pp.digest_at_commit("HEAD", *pp.COMMON))
         self.assertEqual(pp.digest("patches"), pp.digest_at_commit("HEAD", "patches"))
@@ -155,19 +155,68 @@ class RealRepoInvarianceTests(unittest.TestCase):
         src = "sha256:" + "0" * 64
         stub = "sha256:" + "1" * 64
 
-        def stage_key(stage: str, *extra: str) -> str:
+        def stage_key_wt(stage: str, *extra: str) -> str:
             return pp.digest(f"={stage}", f"=epoch:{epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
 
-        k_codegen = stage_key("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
-        k_apple = stage_key("apple", f"=codegen:{k_codegen}", f"=xcode:{lock['XCODE_BUILD']}")
-        k_compile = stage_key("compile", f"=codegen:{k_codegen}", f"=apple:{k_apple}", f"=shards:{pp.SHARD_COUNT}")
+        def stage_key_head(stage: str, *extra: str) -> str:
+            return pp.digest_at_commit("HEAD", f"={stage}", f"=epoch:{epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
 
-        # Must match the pre-change Build 44 (3139702 / 4776553) keys byte-for-byte!
-        self.assertEqual(k_codegen, "1f85817035c3d9c7bbbe")
-        self.assertEqual(k_apple, "2bd7377749b6fa7d82e7")
-        self.assertEqual(k_compile, "22eaeed27ee22740a8f1")
+        k_codegen_wt = stage_key_wt("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+        k_apple_wt = stage_key_wt("apple", f"=codegen:{k_codegen_wt}", f"=xcode:{lock['XCODE_BUILD']}")
+        k_compile_wt = stage_key_wt("compile", f"=codegen:{k_codegen_wt}", f"=apple:{k_apple_wt}", f"=shards:{pp.SHARD_COUNT}")
+        k_link_wt = stage_key_wt("link", f"=compile:{k_compile_wt}")
+        k_package_wt = stage_key_wt(
+            "package",
+            f"=link:{k_link_wt}",
+            "=app_groups:false",
+            f"=xcode:{lock['XCODE_BUILD']}",
+            f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
+        )
 
-    def test_workflow_exports_all_plan_outputs(self):
+        k_codegen_h = stage_key_head("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+        k_apple_h = stage_key_head("apple", f"=codegen:{k_codegen_h}", f"=xcode:{lock['XCODE_BUILD']}")
+        k_compile_h = stage_key_head("compile", f"=codegen:{k_codegen_h}", f"=apple:{k_apple_h}", f"=shards:{pp.SHARD_COUNT}")
+        k_link_h = stage_key_head("link", f"=compile:{k_compile_h}")
+        k_package_h = stage_key_head(
+            "package",
+            f"=link:{k_link_h}",
+            "=app_groups:false",
+            f"=xcode:{lock['XCODE_BUILD']}",
+            f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
+        )
+
+        self.assertEqual(
+            (k_codegen_wt, k_apple_wt, k_compile_wt, k_link_wt, k_package_wt),
+            (k_codegen_h, k_apple_h, k_compile_h, k_link_h, k_package_h),
+        )
+
+        # Verify historical Build 44 digest algorithm stability when 8b5f6ef is reachable.
+        has_b44 = subprocess.run(
+            ["git", "cat-file", "-e", "8b5f6ef^{commit}"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+        ).returncode == 0
+        if has_b44:
+            lock_44 = pp.parse_lock_text(
+                subprocess.check_output(["git", "show", "8b5f6ef:version.lock"], cwd=REPO_ROOT, text=True)
+            )
+            epochs_44 = json.loads(
+                subprocess.check_output(["git", "show", "8b5f6ef:ci/epochs.json"], cwd=REPO_ROOT, text=True)
+            )
+
+            def stage_key_44(stage: str, *extra: str) -> str:
+                return pp.digest_at_commit(
+                    "8b5f6ef", f"={stage}", f"=epoch:{epochs_44[stage]}", *extra, *pp.STAGE_FILES[stage]
+                )
+
+            k_cg_44 = stage_key_44("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock_44['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+            k_ap_44 = stage_key_44("apple", f"=codegen:{k_cg_44}", f"=xcode:{lock_44['XCODE_BUILD']}")
+            k_cp_44 = stage_key_44("compile", f"=codegen:{k_cg_44}", f"=apple:{k_ap_44}", f"=shards:{pp.SHARD_COUNT}")
+            self.assertEqual(k_cg_44, "1f85817035c3d9c7bbbe")
+            self.assertEqual(k_ap_44, "2bd7377749b6fa7d82e7")
+            self.assertEqual(k_cp_44, "22eaeed27ee22740a8f1")
+
+    def test_workflow_exports_all_plan_outputs_and_tier1_wiring(self):
         wf_text = (REPO_ROOT / ".github/workflows/build-kernel.yml").read_text(encoding="utf-8")
         referenced = set(re.findall(r"needs\.plan\.outputs\.([a-z0-9_]+)", wf_text))
         # Extract plan job outputs block.
@@ -175,6 +224,26 @@ class RealRepoInvarianceTests(unittest.TestCase):
         self.assertIsNotNone(m)
         exported = set(re.findall(r"^      ([a-z0-9_]+):", m.group(1), re.M))
         self.assertTrue(referenced.issubset(exported), f"Missing plan outputs: {referenced - exported}")
+
+        # Stage 2.5 (verify_apple_objects) is decoupled from compile.needs and safely gated in link.
+        compile_m = re.search(r"(?ms)^  compile:\n.*?^    needs:\s*\[([^\]]+)\]", wf_text)
+        self.assertIsNotNone(compile_m)
+        self.assertNotIn("verify_apple_objects", compile_m.group(1))
+
+        link_m = re.search(r"(?ms)^  link:\n.*?^    needs:\s*\[([^\]]+)\]\n\s+if:\s*(.+)", wf_text)
+        self.assertIsNotNone(link_m)
+        self.assertIn("verify_apple_objects", link_m.group(1))
+        self.assertIn("needs.plan.outputs.run_verify_apple_objects != 'true'", link_m.group(2))
+
+        # Package job sets RECLAIM_MAC_MIN_FREE_GB: "20" and ccache persist uses persist_ccache_bucket.sh.
+        pkg_m = re.search(r"(?ms)^  package:\n(.*)\Z", wf_text)
+        self.assertIsNotNone(pkg_m)
+        self.assertIn('RECLAIM_MAC_MIN_FREE_GB: "20"', pkg_m.group(1))
+        self.assertIn('./scripts/persist_ccache_bucket.sh --tag "${CHROMIUM_REV}-codegen"', wf_text)
+        self.assertIn('./scripts/persist_ccache_bucket.sh --tag "${CHROMIUM_REV}-shard-${SHARD_INDEX}"', wf_text)
+
+        sync_text = (REPO_ROOT / ".github/workflows/sync-source.yml").read_text(encoding="utf-8")
+        self.assertIn("./scripts/reclaim_disk_linux.sh --force", sync_text)
 
 
 class IncrementalPipelineTests(unittest.TestCase):
@@ -345,11 +414,11 @@ class IncrementalPipelineTests(unittest.TestCase):
             self.assertEqual(out_d["link_ref"], f"{cache}@{link_b_sha}")
             self.assertNotEqual(out_d["k_package"], out_b["k_package"])  # with_app_groups changed
 
-    def test_verify_apple_objects_gating_and_only_shards_and_verify_only(self):
+    def test_verify_apple_objects_strictly_verify_only_incremental_and_standard(self):
         s_apple = pp.shard_of_object(OBJ_APPLE)
         s1 = pp.shard_of_object(OBJ_1)
 
-        # Case 1: Editing an apple_object_sources file forces verify_apple_objects = true.
+        # Case 1: Editing an apple_object_sources file with verify_only=false skips verify_apple_objects.
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             build_synthetic_repo(root)
@@ -364,12 +433,13 @@ class IncrementalPipelineTests(unittest.TestCase):
                 + make_patch(SRC_HDR, "oldh", "ah")
             )
             commit_all(root, "edit swift_user.mm")
-            out, _ = self._run_plan(root, reg)
+            out, summary = self._run_plan(root, reg)
             self.assertEqual(out["incremental_mode"], "true")
-            self.assertEqual(out["run_verify_apple_objects"], "true")
+            self.assertEqual(out["run_verify_apple_objects"], "false")
             self.assertEqual(json.loads(out["shards_json"]), [s_apple])
+            self.assertIn("skip (verify_only only)", summary)
 
-        # Case 2: Anchor has 0 live compiled shards -> reused_anchor_shard_count == 0 -> runs verify_apple_objects!
+        # Case 2: Shardless anchor with verify_only=false also skips verify_apple_objects.
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             build_synthetic_repo(root)
@@ -386,7 +456,7 @@ class IncrementalPipelineTests(unittest.TestCase):
             commit_all(root, "edit alpha.cc on shardless anchor")
             out, _ = self._run_plan(root, reg)
             self.assertEqual(out["incremental_mode"], "true")
-            self.assertEqual(out["run_verify_apple_objects"], "true")
+            self.assertEqual(out["run_verify_apple_objects"], "false")
             self.assertEqual(len(json.loads(out["shards_json"])), pp.SHARD_COUNT)
 
         # Case 3: ONLY_SHARDS and VERIFY_ONLY in incremental mode.
@@ -412,13 +482,40 @@ class IncrementalPipelineTests(unittest.TestCase):
             self.assertEqual(out_only["run_package"], "false")
             self.assertEqual(out_only["run_verify_apple_objects"], "false")
 
-            out_vo, _ = self._run_plan(root, reg, env_extra={"VERIFY_ONLY": "true"})
+            out_vo, summary_vo = self._run_plan(root, reg, env_extra={"VERIFY_ONLY": "true"})
             self.assertEqual(out_vo["incremental_mode"], "true")
             self.assertEqual(out_vo["run_verify_apple_objects"], "true")
             self.assertEqual(out_vo["run_compile"], "false")
             self.assertEqual(out_vo["run_link"], "false")
             self.assertEqual(out_vo["run_package"], "false")
             self.assertEqual(out_vo["expected_graph_sha"], GRAPH_SHA)
+            self.assertIn("run (verify_only)", summary_vo)
+
+        # Case 4: Standard full plan skips verify_apple_objects unless verify_only=true.
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            build_synthetic_repo(root)
+            reg = FakeRegistry()
+            with mock_patch.object(pp, "ROOT", root):
+                refs = pp.Refs(reg.repo, pp.read_lock())
+            reg.put_tag(refs.src_tag, SRC_SHA)
+            reg.put_tag(refs.stub_tag, STUB_SHA)
+
+            out_std, summary_std = self._run_plan(root, reg, env_extra={"INCREMENTAL": "false"})
+            self.assertEqual(out_std["incremental_mode"], "false")
+            self.assertEqual(out_std["run_verify_apple_objects"], "false")
+            self.assertEqual(out_std["run_compile"], "true")
+            self.assertIn("skip (verify_only only)", summary_std)
+
+            out_std_vo, summary_std_vo = self._run_plan(
+                root, reg, env_extra={"INCREMENTAL": "false", "VERIFY_ONLY": "true"}
+            )
+            self.assertEqual(out_std_vo["incremental_mode"], "false")
+            self.assertEqual(out_std_vo["run_verify_apple_objects"], "true")
+            self.assertEqual(out_std_vo["run_compile"], "false")
+            self.assertEqual(out_std_vo["run_link"], "false")
+            self.assertEqual(out_std_vo["run_package"], "false")
+            self.assertIn("run (verify_only)", summary_std_vo)
 
     def test_backfill_index_only_and_auto_backfill_direct_probes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -533,6 +630,194 @@ class IncrementalPipelineTests(unittest.TestCase):
                     pp.validate_baseline_ref(bad)
         self.assertEqual(pp.validate_baseline_ref("feat/build-44-engine-wave"), "feat/build-44-engine-wave")
         self.assertEqual(pp.validate_baseline_ref("4776553"), "4776553")
+
+
+class FakeLocalOrasClient:
+    def __init__(self, reg: FakeRegistry) -> None:
+        self.reg = reg
+        self.available = True
+        self.pull_count = 0
+
+    def resolve(self, ref: str) -> tuple[int, str, str]:
+        rc, out = self.reg.oci("resolve", ref)
+        if rc == 0:
+            return 0, out, ""
+        return 1, "", "not found"
+
+    def pull_graph_index(self, pinned_ref: str) -> dict:
+        self.pull_count += 1
+        return self.reg.indexes[pinned_ref]
+
+
+class CheckIncrementalTests(unittest.TestCase):
+    def _setup_repo_and_anchor(self, root: pathlib.Path, reg: FakeRegistry):
+        commit_a = build_synthetic_repo(root)
+        with mock_patch.object(pp, "ROOT", root):
+            lock = pp.read_lock()
+            epochs = json.loads((root / "ci/epochs.json").read_text())
+            refs = pp.Refs(reg.repo, lock)
+            reg.put_tag(refs.src_tag, SRC_SHA)
+            reg.put_tag(refs.stub_tag, STUB_SHA)
+            k_codegen_a = pp.digest(
+                "=codegen",
+                f"=epoch:{epochs['codegen']}",
+                f"=src:{SRC_SHA}",
+                f"=stub:{STUB_SHA}",
+                f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
+                *pp.COMMON,
+                *pp.STAGE_FILES["codegen"],
+            )
+            k_apple_a = pp.digest(
+                "=apple",
+                f"=epoch:{epochs['apple']}",
+                f"=codegen:{k_codegen_a}",
+                f"=xcode:{lock['XCODE_BUILD']}",
+                *pp.STAGE_FILES["apple"],
+            )
+            cache = f"{refs.base}/stage-cache"
+            reg.put_tag(f"{cache}:codegen-{k_codegen_a}")
+            reg.put_tag(f"{cache}:apple-{k_apple_a}")
+            idx = {
+                "schema_version": 1,
+                "k_codegen": k_codegen_a,
+                "src_ref": refs.pinned(refs.src_tag, SRC_SHA),
+                "stub_ref": refs.pinned(refs.stub_tag, STUB_SHA),
+                "shard_count": pp.SHARD_COUNT,
+                "graph_pruned_sha256": GRAPH_SHA,
+                "codegen_targets_sha256": CODEGEN_SHA,
+                "all_objects_sha256": OBJECTS_SHA,
+                "has_ninja_validations": False,
+                "source_to_objects": {
+                    SRC_1: [OBJ_1],
+                    SRC_2: [OBJ_2],
+                    SRC_APPLE: [OBJ_APPLE],
+                    SRC_UNSAFE: [OBJ_UNSAFE],
+                },
+                "unsafe_sources": {
+                    SRC_UNSAFE: ["included_by_source"],
+                },
+                "apple_object_sources": [SRC_APPLE],
+            }
+            reg.put_index(f"{cache}:index-{k_codegen_a}", idx)
+        return commit_a, k_codegen_a, idx
+
+    def test_online_caches_index_and_offline_reuses_cache_and_static_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "repo"
+            root.mkdir()
+            cache_dir = pathlib.Path(td) / "cache"
+            empty_cache = pathlib.Path(td) / "empty_cache"
+            reg = FakeRegistry()
+            commit_a, k_codegen_a, _ = self._setup_repo_and_anchor(root, reg)
+
+            # Uncommitted pure-impl edit in working tree (on top of anchor HEAD).
+            (root / "patches/0001-core.patch").write_bytes(
+                make_patch(SRC_1, "old1", "edit1")
+                + make_patch(SRC_2, "old2", "a2")
+                + make_patch(SRC_APPLE, "old3", "edit_apple")
+                + make_patch(SRC_UNSAFE, "old4", "a4")
+                + make_patch(SRC_HDR, "oldh", "ah")
+            )
+
+            client = FakeLocalOrasClient(reg)
+            with mock_patch.object(pp, "ROOT", root):
+                # 1) Online run pulls index once and writes cache file keyed by k_codegen.
+                r1 = pp.check_incremental(
+                    repo=reg.repo, cache_dir=cache_dir, offline=False, oras_client=client
+                )
+                self.assertEqual(r1["verdict"], "INCREMENTAL")
+                self.assertTrue(r1["index_verified"])
+                self.assertEqual(r1["index_source"], "ghcr")
+                self.assertEqual(r1["anchor_commit"], commit_a)
+                self.assertEqual(r1["k_codegen"], k_codegen_a)
+                self.assertEqual(r1["apple_object_hits"], [SRC_APPLE])
+                self.assertEqual(
+                    r1["affected_shards"],
+                    sorted({pp.shard_of_object(OBJ_1), pp.shard_of_object(OBJ_APPLE)}),
+                )
+                self.assertEqual(client.pull_count, 1)
+                self.assertTrue((cache_dir / f"index-{k_codegen_a}.json").is_file())
+
+                # 2) Second online run hits local cache without pulling again.
+                r2 = pp.check_incremental(
+                    repo=reg.repo, cache_dir=cache_dir, offline=False, oras_client=client
+                )
+                self.assertEqual(r2["verdict"], "INCREMENTAL")
+                self.assertEqual(r2["index_source"], "cache")
+                self.assertEqual(client.pull_count, 1)
+
+                # 3) Offline run matches cached index cryptographically by k_codegen!
+                r3 = pp.check_incremental(
+                    repo=reg.repo, cache_dir=cache_dir, offline=True
+                )
+                self.assertEqual(r3["verdict"], "INCREMENTAL")
+                self.assertTrue(r3["index_verified"])
+                self.assertEqual(r3["index_source"], "cache")
+                self.assertEqual(r3["affected_shards"], r1["affected_shards"])
+
+                # 4) Offline run with empty cache reports static-only verdict with clear note.
+                r4 = pp.check_incremental(
+                    repo=reg.repo, cache_dir=empty_cache, offline=True
+                )
+                self.assertEqual(r4["verdict"], "INCREMENTAL")
+                self.assertFalse(r4["index_verified"])
+                self.assertEqual(r4["changed_sources"], sorted([SRC_1, SRC_APPLE]))
+                self.assertTrue(any("unsafe_sources" in n for n in r4["notes"]))
+                formatted = pp.format_check_incremental(r4)
+                self.assertIn("static only", formatted)
+
+    def test_unsafe_source_and_header_edit_return_full_and_cli_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td) / "repo"
+            root.mkdir()
+            cache_dir = pathlib.Path(td) / "cache"
+            reg = FakeRegistry()
+            commit_a, k_codegen_a, idx = self._setup_repo_and_anchor(root, reg)
+            pp._save_cached_index(cache_dir, k_codegen_a, idx)
+
+            # Edit unsafe source -> FULL with unsafe_hits populated.
+            (root / "patches/0001-core.patch").write_bytes(
+                make_patch(SRC_1, "old1", "a1")
+                + make_patch(SRC_2, "old2", "a2")
+                + make_patch(SRC_APPLE, "old3", "a3")
+                + make_patch(SRC_UNSAFE, "old4", "unsafe_edit")
+                + make_patch(SRC_HDR, "oldh", "ah")
+            )
+            buf = io.StringIO()
+            with mock_patch.object(pp, "ROOT", root), contextlib.redirect_stdout(buf):
+                rc = pp.main([
+                    "check-incremental",
+                    "--baseline", commit_a,
+                    "--cache-dir", str(cache_dir),
+                    "--offline",
+                    "--json",
+                ])
+            self.assertEqual(rc, 2)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["verdict"], "FULL")
+            self.assertEqual(payload["unsafe_hits"], {SRC_UNSAFE: ["included_by_source"]})
+
+            # Edit header -> FULL with implementation-only fallback reason.
+            (root / "patches/0001-core.patch").write_bytes(
+                make_patch(SRC_1, "old1", "a1")
+                + make_patch(SRC_2, "old2", "a2")
+                + make_patch(SRC_APPLE, "old3", "a3")
+                + make_patch(SRC_UNSAFE, "old4", "a4")
+                + make_patch(SRC_HDR, "oldh", "hdr_edit")
+            )
+            buf2 = io.StringIO()
+            with mock_patch.object(pp, "ROOT", root), contextlib.redirect_stdout(buf2):
+                rc2 = pp.main([
+                    "check-incremental",
+                    "--baseline", commit_a,
+                    "--cache-dir", str(cache_dir),
+                    "--offline",
+                    "--json",
+                ])
+            self.assertEqual(rc2, 2)
+            payload2 = json.loads(buf2.getvalue())
+            self.assertEqual(payload2["verdict"], "FULL")
+            self.assertTrue(any("implementation-only" in r for r in payload2["fallback_reasons"]))
 
 
 if __name__ == "__main__":

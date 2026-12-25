@@ -17,6 +17,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import graph_index  # noqa: E402
+import ninja_graph  # noqa: E402
+import plan_shards  # noqa: E402
 
 SRC_SAFE = "ios/example/safe.cc"
 OBJ_SAFE = "obj/ios/example/safe.o"
@@ -344,6 +346,84 @@ class GraphIndexTests(unittest.TestCase):
                 "--expected-objects-sha", idx["all_objects_sha256"],
             ])
             self.assertEqual(rc_bad, 1)
+
+    def test_compute_codegen_targets_matches_plan_shards_parity(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / "out/Release"
+            out_dir.mkdir(parents=True)
+            (out_dir / "args.gn").write_text('target_os = "ios"\n', encoding="utf-8")
+            (out_dir / "build.ninja").write_text(
+                "rule cxx\n  command = clang++ -c $in -o $out\n"
+                "rule link\n  command = clang++ $in -o $out\n"
+                "rule gen\n  command = python3 gen.py $in $out\n"
+                "rule rust\n  command = rustc $in -o $out\n"
+                "rule swift\n  command = python3 apple_tool_wrapper.py --tool=swift $in $out\n"
+                "build clang_x64/obj/tool.o: cxx ../../tools/tool.cc\n"
+                "build clang_x64/protoc: link clang_x64/obj/tool.o\n"
+                "build gen/ok.h: gen ../../in.json | clang_x64/protoc\n"
+                "build local_rustc_sysroot/libstd.rlib: rust ../../std.rs\n"
+                "build obj/foo/libfoo.rlib: rust ../../foo.rs | local_rustc_sysroot/libstd.rlib\n"
+                "build obj/foo/libfoo.rmeta: rust ../../foo.rs\n"
+                "build obj/apple/assets.xcassets: gen ../../assets.zip\n"
+                "build gen/swift.h: swift ../../Mod.swift | gen/ok.h obj/apple/assets.xcassets\n"
+                "build obj/app/main.o: cxx ../../app/main.cc | gen/swift.h\n"
+                "build gen/post_target.txt: gen obj/app/main.o\n"
+                "build Chromium: link obj/app/main.o obj/foo/libfoo.rlib obj/foo/libfoo.rmeta | gen/post_target.txt\n"
+                "build chrome: phony Chromium\n",
+                encoding="utf-8",
+            )
+            graph = ninja_graph.Graph(out_dir)
+            from_graph = graph_index.compute_codegen_targets(out_dir, "chrome", graph=graph)
+            from_plan_shards, dropped = plan_shards.collect_codegen_targets(out_dir, "chrome")
+            self.assertEqual(from_graph, from_plan_shards)
+            self.assertIn("gen/ok.h", from_graph)
+            self.assertIn("clang_x64/protoc", from_graph)
+            self.assertIn("local_rustc_sysroot/libstd.rlib", from_graph)
+            self.assertIn("obj/foo/libfoo.rlib", from_graph)
+            self.assertIn("obj/apple/assets.xcassets", from_graph)
+            self.assertNotIn("clang_x64/obj/tool.o", from_graph)
+            self.assertIn("gen/post_target.txt", dropped)
+            self.assertNotIn("gen/post_target.txt", from_graph)
+
+    def test_verify_graph_parses_ninja_graph_only_once_and_checks_all_three_digests(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src_dir, out_dir, ninja_bin, apple_cache = setup_synthetic_tree(root)
+            with mock_patch("graph_index.shutil.which", return_value=None):
+                idx = graph_index.build_index(
+                    out_dir=out_dir,
+                    ninja_bin=str(ninja_bin),
+                    k_codegen="c" * 20,
+                    src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
+                    stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
+                    shard_count=18,
+                    src_dir=src_dir,
+                    apple_cache_dir=apple_cache,
+                )
+
+            with mock_patch("graph_index.Graph", wraps=ninja_graph.Graph) as spy_graph:
+                problems = graph_index.verify_graph(
+                    out_dir=out_dir,
+                    ninja_bin=str(ninja_bin),
+                    expected_graph_sha=idx["graph_pruned_sha256"],
+                    expected_codegen_sha=idx["codegen_targets_sha256"],
+                    expected_objects_sha=idx["all_objects_sha256"],
+                )
+            self.assertEqual(problems, [])
+            self.assertEqual(spy_graph.call_count, 1)
+
+            # Verify all three digest mismatches are reported independently.
+            problems_all = graph_index.verify_graph(
+                out_dir=out_dir,
+                ninja_bin=str(ninja_bin),
+                expected_graph_sha="0" * 64,
+                expected_codegen_sha="1" * 64,
+                expected_objects_sha="2" * 64,
+            )
+            self.assertEqual(len(problems_all), 3)
+            self.assertTrue(any("graph_pruned_sha256 mismatch" in p for p in problems_all))
+            self.assertTrue(any("codegen_targets_sha256 mismatch" in p for p in problems_all))
+            self.assertTrue(any("all_objects_sha256 mismatch" in p for p in problems_all))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import concurrent.futures
 import hashlib
 import itertools
 import json
@@ -29,7 +30,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from ninja_graph import Contract, Edge, Graph, deps, is_target_object, unescape  # noqa: E402
+from ninja_graph import Contract, Edge, Graph, deps, is_grouping, is_target_object, unescape  # noqa: E402
 import plan_shards  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -117,9 +118,45 @@ def compute_graph_pruned_sha256(out_dir: pathlib.Path, graph: Graph) -> str:
     return h.hexdigest()
 
 
-def compute_codegen_targets(out_dir: pathlib.Path, root_target: str = "chrome") -> list[str]:
-    planned, _ = plan_shards.collect_codegen_targets(out_dir, root_target)
-    return planned
+def compute_codegen_targets(
+    out_dir: pathlib.Path,
+    root_target: str = "chrome",
+    *,
+    graph: Graph | None = None,
+    contract: Contract | None = None,
+) -> list[str]:
+    """Returns the sorted codegen target list matching plan_shards.collect_codegen_targets().
+
+    When `graph` or `contract` is provided, reuses the already-loaded Ninja graph
+    instead of parsing every `.ninja` file a second time.
+    """
+    if contract is None:
+        if graph is None:
+            planned, _ = plan_shards.collect_codegen_targets(out_dir, root_target)
+            return planned
+        contract = Contract(graph)
+
+    _, order = contract.closure([contract.raw_of.get(root_target, root_target)])
+    apple_required, _ = contract.apple_inputs(contract.apple_edges(order))
+
+    planned: list[str] = []
+    for node in order:
+        e = contract.edge(node)
+        if e is None or is_grouping(e):
+            continue
+        path = unescape(node)
+        is_gen = path.startswith("gen/")
+        is_rust = path.startswith("local_rustc_sysroot/") or path.endswith((".rlib", ".rmeta"))
+        is_host_bin = (
+            path.startswith("clang_x64")
+            and "/obj/" not in path
+            and not path.endswith((".o", ".a", ".d", ".stamp"))
+        )
+        if not (is_gen or is_rust or is_host_bin or node in apple_required):
+            continue
+        if not contract.reaches_off_limits(node):
+            planned.append(path)
+    return sorted(planned)
 
 
 def compute_codegen_targets_sha256(planned: list[str]) -> str:
@@ -127,14 +164,19 @@ def compute_codegen_targets_sha256(planned: list[str]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def compute_all_objects(ninja_bin: str, out_dir: pathlib.Path, root_target: str = "chrome") -> list[str]:
-    commands = plan_shards.run_ninja_tool(ninja_bin, out_dir, "commands", root_target)
-    declared = plan_shards.get_declared_targets(ninja_bin, out_dir)
+def _filter_target_objects(commands: list[str], declared: dict[str, str]) -> list[str]:
     return [
         obj
         for obj in plan_shards.collect_compile_object_targets(commands)
         if plan_shards._TARGET_OBJECT_RULE_RE.match(declared.get(obj, ""))
     ]
+
+
+def compute_all_objects(ninja_bin: str, out_dir: pathlib.Path, root_target: str = "chrome") -> list[str]:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_cmds = pool.submit(plan_shards.run_ninja_tool, ninja_bin, out_dir, "commands", root_target)
+        f_decl = pool.submit(plan_shards.get_declared_targets, ninja_bin, out_dir)
+        return _filter_target_objects(f_cmds.result(), f_decl.result())
 
 
 def compute_all_objects_sha256(all_objs: list[str]) -> str:
@@ -522,7 +564,7 @@ def build_index(
         raise RuntimeError(f"Root target {root_target!r} missing from Ninja graph in {out_res}")
 
     graph_pruned_sha = compute_graph_pruned_sha256(out_res, graph)
-    planned_codegen = compute_codegen_targets(out_res, root_target)
+    planned_codegen = compute_codegen_targets(out_res, root_target, contract=contract)
     if not planned_codegen:
         raise RuntimeError("Codegen target plan is empty")
     missing_codegen = [p for p in planned_codegen if p not in contract.raw_of]
@@ -673,14 +715,21 @@ def verify_graph(
         return problems
 
     out_res = out_dir.resolve()
-    graph = Graph(out_res)
-    actual_graph_sha = compute_graph_pruned_sha256(out_res, graph)
-    actual_codegen_sha = compute_codegen_targets_sha256(
-        compute_codegen_targets(out_res, root_target)
-    )
-    actual_objects_sha = compute_all_objects_sha256(
-        compute_all_objects(ninja_bin, out_res, root_target)
-    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        f_cmds = pool.submit(plan_shards.run_ninja_tool, ninja_bin, out_res, "commands", root_target)
+        f_decl = pool.submit(plan_shards.get_declared_targets, ninja_bin, out_res)
+        graph = Graph(out_res)
+        f_graph_sha = pool.submit(compute_graph_pruned_sha256, out_res, graph)
+        f_codegen_sha = pool.submit(
+            lambda: compute_codegen_targets_sha256(
+                compute_codegen_targets(out_res, root_target, graph=graph)
+            )
+        )
+        actual_graph_sha = f_graph_sha.result()
+        actual_codegen_sha = f_codegen_sha.result()
+        actual_objects_sha = compute_all_objects_sha256(
+            _filter_target_objects(f_cmds.result(), f_decl.result())
+        )
 
     for name, expected, actual in (
         ("graph_pruned_sha256", expected_graph_sha, actual_graph_sha),

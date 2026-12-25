@@ -15,11 +15,14 @@ untouched shards to the anchor (or intermediate chained builds) via cumulative
 per-shard content keys. Any ambiguity or unsupported change fails closed to
 the standard full plan.
 
-  preflight  Resolve the source snapshot digest and whether the SDK stub for
-             the pinned Xcode exists (the Mac `sdk` job extracts it if not).
-  plan       Resolve both digests, compute all keys, probe checkpoints, and
-             emit what to run, including only the compile shards still missing.
-  refs       Print pinned SRC_REF/STUB_REF lines (for the diagnosis workflow).
+  preflight         Resolve the source snapshot digest and whether the SDK stub
+                    for the pinned Xcode exists (the Mac `sdk` job extracts it).
+  plan              Resolve both digests, compute all keys, probe checkpoints,
+                    and emit what to run, including only missing compile shards.
+  refs              Print pinned SRC_REF/STUB_REF lines (for diagnosis workflow).
+  check             Verify key input classification covers scripts/ and ci/.
+  check-incremental Check locally whether working-tree patch edits qualify for
+                    incremental compilation against git history or --baseline.
 
 Registry errors fail the plan; only an explicit "not found" counts as missing.
 """
@@ -28,12 +31,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -85,6 +91,7 @@ NON_OUTPUT = {
     "scripts/graph_index.py",
     "scripts/oci_artifacts.sh",
     "scripts/patch_impact.py",
+    "scripts/persist_ccache_bucket.sh",
     "scripts/plan_pipeline.py",
     "scripts/reclaim_disk_linux.sh",
     "scripts/reclaim_disk_mac.sh",
@@ -744,7 +751,6 @@ def plan(repo: str, with_app_groups: str) -> None:
         k_apple_a = anchor["k_apple"]
         k_compile_a = anchor["k_compile"]
         source_to_objects = idx_data["source_to_objects"]
-        apple_object_sources = set(idx_data["apple_object_sources"])
 
         shard_sources: dict[int, dict[str, list[tuple[str, bytes]]]] = {i: {} for i in range(SHARD_COUNT)}
         for src_path in sorted(impact.changed_sources):
@@ -780,7 +786,6 @@ def plan(repo: str, with_app_groups: str) -> None:
             missing: list[int] = []
             reused_anchor_count = sum(1 for i in range(SHARD_COUNT) if shard_keys[i] == k_compile_a)
             reused_chained_count = sum(1 for i in range(SHARD_COUNT) if shard_keys[i] != k_compile_a)
-            run_verify_apple = bool(verify_only)
         else:
             shard_exists = [exists(f"{cache}:compile-{shard_keys[i]}-{i}") for i in range(SHARD_COUNT)]
             # Count anchor shards actually present in GHCR BEFORE ONLY_SHARDS filtering.
@@ -793,10 +798,8 @@ def plan(repo: str, with_app_groups: str) -> None:
             missing = [i for i in range(SHARD_COUNT) if not shard_exists[i]]
             if only:
                 missing = [i for i in missing if i in only]
-            apple_touched = bool(impact.changed_sources & apple_object_sources)
-            run_verify_apple = True if verify_only else (
-                bool(missing) and (apple_touched or reused_anchor_count == 0)
-            )
+
+        run_verify_apple = bool(verify_only)
 
         run = {
             "codegen": False,
@@ -852,7 +855,7 @@ def plan(repo: str, with_app_groups: str) -> None:
             ("0 SDK stub (Mac)", refs.stub_tag.rsplit(":", 1)[1], "reuse"),
             ("1 Codegen (Linux)", k_codegen_a, f"reuse anchor `{anchor['commit'][:12]}`"),
             ("2 Apple tools (Mac)", k_apple_a, f"reuse anchor `{anchor['commit'][:12]}`"),
-            ("2.5 Verify Swift objects (Linux)", k_apple_a, "run" if run["verify_apple_objects"] else "skip (anchor proven)"),
+            ("2.5 Verify Swift objects (Linux)", k_apple_a, "run (verify_only)" if run["verify_apple_objects"] else "skip (verify_only only)"),
             (f"3 Compile × {SHARD_COUNT} (Linux)", f"inc:{k_compile_a[:12]}", compile_action),
             ("4 Link (Linux)", k_link_inc, "run" if run["link"] else "skip" if (only or verify_only) else "reuse"),
             ("5 Package IPA (Mac)", k_package_inc, "run" if run["package"] else "skip"),
@@ -897,7 +900,7 @@ def plan(repo: str, with_app_groups: str) -> None:
         "codegen": not has_codegen_h,
         "apple": not has_apple_h,
         "index_backfill": run_index_backfill,
-        "verify_apple_objects": True if verify_only else bool(missing),
+        "verify_apple_objects": bool(verify_only),
         "compile": bool(missing) and not verify_only,
         "link": not has_link_h and not only and not verify_only,
         "package": not only and not verify_only,
@@ -940,7 +943,7 @@ def plan(repo: str, with_app_groups: str) -> None:
         ("1 Codegen (Linux)", k_codegen_h, "run" if run["codegen"] else "reuse"),
         ("1.5 Graph index backfill (Linux)", k_codegen_h, "run" if run["index_backfill"] else "skip"),
         ("2 Apple tools (Mac)", k_apple_h, "run" if run["apple"] else "reuse"),
-        ("2.5 Verify Swift objects (Linux)", k_apple_h, "run" if run["verify_apple_objects"] else "skip"),
+        ("2.5 Verify Swift objects (Linux)", k_apple_h, "run (verify_only)" if run["verify_apple_objects"] else "skip (verify_only only)"),
         (
             f"3 Compile × {SHARD_COUNT} (Linux)",
             k_compile_h,
@@ -985,12 +988,755 @@ def print_refs(repo: str) -> None:
     print(f"STUB_REF={refs.pinned(refs.stub_tag, resolve(refs.stub_tag, 'SDK stub'))}")
 
 
-def main() -> int:
+DEFAULT_GRAPH_INDEX_CACHE_DIR = pathlib.Path.home() / ".cache/curium/graph-index"
+_GITHUB_REMOTE_RE = re.compile(
+    r"(?:git@github\.com:|https?://github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
+)
+_ORAS_NOT_FOUND_RE = re.compile(
+    r"(: |^)not found$|manifest unknown|MANIFEST_UNKNOWN|NAME_UNKNOWN",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ORAS_AUTH_ERR_RE = re.compile(
+    r"unauthorized|denied|401|403|authentication required",
+    re.IGNORECASE,
+)
+
+
+def _infer_github_repo(explicit_repo: str) -> str:
+    if explicit_repo:
+        return explicit_repo.strip()
+    proc = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return ""
+    m = _GITHUB_REMOTE_RE.search(proc.stdout.strip())
+    return m.group(1) if m else ""
+
+
+def _find_oras_bin() -> str | None:
+    found = shutil.which("oras")
+    if found:
+        return found
+    local = pathlib.Path.home() / ".local/bin/oras"
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    return None
+
+
+def _discover_ghcr_token() -> str:
+    for var in ("GH_TOKEN", "GITHUB_TOKEN"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return ""
+    try:
+        proc = subprocess.run(
+            [gh_bin, "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+class _LocalOrasClient:
+    """Read-only, non-fatal GHCR helper for local `check-incremental` runs."""
+
+    def __init__(self) -> None:
+        self.oras_bin = _find_oras_bin()
+        self._tmp: tempfile.TemporaryDirectory[str] | None = None
+        self._registry_config: pathlib.Path | None = None
+        self._auth_attempted = False
+
+    def __enter__(self) -> _LocalOrasClient:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        if self._tmp is not None:
+            self._tmp.cleanup()
+            self._tmp = None
+
+    @property
+    def available(self) -> bool:
+        return self.oras_bin is not None
+
+    def _ensure_tmp(self) -> pathlib.Path:
+        if self._tmp is None:
+            self._tmp = tempfile.TemporaryDirectory(prefix="curium-local-oras-")
+        return pathlib.Path(self._tmp.name)
+
+    def _try_ephemeral_login(self) -> bool:
+        if self._auth_attempted or not self.oras_bin:
+            return False
+        self._auth_attempted = True
+        token = _discover_ghcr_token()
+        if not token:
+            return False
+        cfg = self._ensure_tmp() / "oras-config.json"
+        user = os.environ.get("ORAS_USER", "").strip() or "x-access-token"
+        proc = subprocess.run(
+            [
+                self.oras_bin,
+                "login",
+                "ghcr.io",
+                "--registry-config",
+                str(cfg),
+                "-u",
+                user,
+                "--password-stdin",
+            ],
+            input=token + "\n",
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode == 0 and cfg.is_file():
+            self._registry_config = cfg
+            return True
+        return False
+
+    def _auth_args(self) -> list[str]:
+        if self._registry_config is not None:
+            return ["--registry-config", str(self._registry_config)]
+        return []
+
+    def resolve(self, ref: str) -> tuple[int, str, str]:
+        """Returns (status, digest, error_detail): 0=found, 1=missing, 2=unavailable."""
+        if not self.oras_bin:
+            return 2, "", "oras binary not installed"
+        ref_lc = ref.lower()
+        for attempt in range(2):
+            try:
+                proc = subprocess.run(
+                    [self.oras_bin, "resolve", *self._auth_args(), ref_lc],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return 2, "", str(exc)
+            out = proc.stdout.strip()
+            err = proc.stderr.strip()
+            combined = f"{out}\n{err}".strip()
+            if proc.returncode == 0 and out:
+                return 0, out.splitlines()[-1].strip(), ""
+            if _ORAS_NOT_FOUND_RE.search(combined):
+                return 1, "", "not found"
+            if attempt == 0 and _ORAS_AUTH_ERR_RE.search(combined) and self._try_ephemeral_login():
+                continue
+            return 2, "", combined or f"oras resolve exited {proc.returncode}"
+        return 2, "", "GHCR authentication failed"
+
+    def pull_graph_index(self, pinned_ref: str) -> dict:
+        if not self.oras_bin:
+            raise UseStandardPlan("oras binary not installed")
+        pull_dir = pathlib.Path(tempfile.mkdtemp(prefix="idx-", dir=self._ensure_tmp()))
+        proc = subprocess.run(
+            [self.oras_bin, "pull", *self._auth_args(), pinned_ref.lower(), "-o", str(pull_dir)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0:
+            raise UseStandardPlan(f"oras pull failed for {pinned_ref}: {proc.stderr.strip()}")
+        direct = pull_dir / "graph_index.json"
+        if direct.is_file():
+            return json.loads(direct.read_text(encoding="utf-8"))
+        parts = sorted(pull_dir.glob("part_*"))
+        if not parts:
+            raise UseStandardPlan(f"No graph_index.json or part_* layers inside {pinned_ref}")
+        zstd_bin = shutil.which("zstd")
+        if not zstd_bin:
+            raise UseStandardPlan("zstd binary is required to unpack compressed GHCR graph_index.json")
+        compressed = b"".join(p.read_bytes() for p in parts)
+        dec = subprocess.run([zstd_bin, "-d", "-q"], input=compressed, capture_output=True)
+        if dec.returncode != 0:
+            raise UseStandardPlan(f"zstd decompression failed for {pinned_ref}: {dec.stderr.decode('utf-8', 'replace').strip()}")
+        with tarfile.open(fileobj=io.BytesIO(dec.stdout), mode="r:") as tf:
+            for member in tf.getmembers():
+                if pathlib.PurePosixPath(member.name).name == "graph_index.json" and member.isfile():
+                    extracted = tf.extractfile(member)
+                    if extracted is not None:
+                        return json.loads(extracted.read().decode("utf-8"))
+        raise UseStandardPlan(f"graph_index.json missing inside archive {pinned_ref}")
+
+
+def _cached_index_path(cache_dir: pathlib.Path, k_codegen: str) -> pathlib.Path:
+    return cache_dir / f"index-{k_codegen}.json"
+
+
+def _save_cached_index(cache_dir: pathlib.Path, k_codegen: str, idx_data: dict) -> pathlib.Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    target = _cached_index_path(cache_dir, k_codegen)
+    payload = json.dumps(idx_data, separators=(",", ":"), sort_keys=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".index-", suffix=".tmp", dir=cache_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+def _load_cached_indexes(cache_dir: pathlib.Path) -> list[tuple[pathlib.Path, dict]]:
+    if not cache_dir.is_dir():
+        return []
+    entries: list[tuple[pathlib.Path, dict]] = []
+    for path in sorted(cache_dir.glob("index-*.json")):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            continue
+        if isinstance(data, dict):
+            entries.append((path, data))
+    return entries
+
+
+def _local_candidate_commits(baseline: str) -> list[str]:
+    if baseline:
+        ref = validate_baseline_ref(baseline)
+        proc = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not COMMIT_SHA_RE.fullmatch(proc.stdout.strip()):
+            raise ValueError(f"Cannot resolve local --baseline ref {ref!r}: {proc.stderr.strip()}")
+        return [proc.stdout.strip()]
+    proc = subprocess.run(
+        ["git", "rev-list", "--first-parent", f"--max-count={ANCHOR_SEARCH_DEPTH}", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if COMMIT_SHA_RE.fullmatch(line.strip())]
+
+
+def _evaluate_index_against_impact(
+    impact: patch_impact.PatchImpact, idx_data: dict
+) -> tuple[dict[str, list[str]], list[str], list[str], list[int], dict[str, list[str]]]:
+    unsafe_sources = idx_data["unsafe_sources"]
+    source_to_objects = idx_data["source_to_objects"]
+    apple_sources = set(idx_data["apple_object_sources"])
+
+    unsafe_hits: dict[str, list[str]] = {}
+    unmapped_sources: list[str] = []
+    apple_object_hits: list[str] = []
+    shard_objects_map: dict[int, set[str]] = {}
+
+    for src in sorted(impact.changed_sources):
+        if src in unsafe_sources:
+            unsafe_hits[src] = list(unsafe_sources[src])
+        objs = source_to_objects.get(src)
+        if not objs:
+            unmapped_sources.append(src)
+        else:
+            for obj in objs:
+                shard_objects_map.setdefault(shard_of_object(obj), set()).add(obj)
+        if src in apple_sources:
+            apple_object_hits.append(src)
+
+    affected_shards = sorted(shard_objects_map)
+    shard_objects = {str(s): sorted(shard_objects_map[s]) for s in affected_shards}
+    return unsafe_hits, unmapped_sources, apple_object_hits, affected_shards, shard_objects
+
+
+def check_incremental(
+    *,
+    repo: str = "",
+    baseline: str = "",
+    cache_dir: pathlib.Path = DEFAULT_GRAPH_INDEX_CACHE_DIR,
+    offline: bool = False,
+    oras_client: _LocalOrasClient | None = None,
+) -> dict:
+    """Evaluates whether working-tree patch edits qualify for incremental CI locally."""
+    lock_h = read_lock()
+    epochs_h = json.loads((ROOT / "ci/epochs.json").read_text(encoding="utf-8"))
+    notes: list[str] = []
+    fallback_reasons: list[str] = []
+
+    required_h_paths = list(
+        dict.fromkeys(
+            NON_PATCH_ANCHOR_PATHS + ["patches", "version.lock", "ci/epochs.json"]
+        )
+    )
+    try:
+        working_files = _assert_working_regular_files(required_h_paths)
+    except UseStandardPlan as exc:
+        return {
+            "verdict": "FULL",
+            "index_verified": False,
+            "index_source": "none",
+            "anchor_commit": "",
+            "k_codegen": "",
+            "changed_sources": [],
+            "unsafe_hits": {},
+            "unmapped_sources": [],
+            "apple_object_hits": [],
+            "affected_shards": [],
+            "shard_objects": {},
+            "fallback_reasons": [str(exc)],
+            "notes": notes,
+        }
+
+    candidates = _local_candidate_commits(baseline)
+    if not candidates:
+        return {
+            "verdict": "FULL",
+            "index_verified": False,
+            "index_source": "none",
+            "anchor_commit": "",
+            "k_codegen": "",
+            "changed_sources": [],
+            "unsafe_hits": {},
+            "unmapped_sources": [],
+            "apple_object_hits": [],
+            "affected_shards": [],
+            "shard_objects": {},
+            "fallback_reasons": ["No candidate anchor commits found in git history"],
+            "notes": notes,
+        }
+
+    cached_entries = _load_cached_indexes(cache_dir)
+    resolved_repo = _infer_github_repo(repo)
+    refs = Refs(resolved_repo, lock_h) if resolved_repo else None
+    cache_repo = f"{refs.base}/stage-cache" if refs is not None else ""
+
+    own_client = oras_client is None
+    client = oras_client if oras_client is not None else _LocalOrasClient()
+
+    online_ready = False
+    src_sha = ""
+    stub_sha = ""
+    src_pinned = ""
+    stub_pinned = ""
+
+    with client if own_client else _null_context():
+        if offline:
+            notes.append(f"Offline mode enabled; reading cached indexes from {cache_dir}")
+        elif refs is None:
+            notes.append("Could not determine GitHub repository (pass --repo); using cached indexes only")
+        elif not client.available:
+            notes.append("oras binary not found on PATH; using cached indexes only")
+        else:
+            src_rc, src_out, src_err = client.resolve(refs.src_tag)
+            if src_rc == 0:
+                stub_rc, stub_out, stub_err = client.resolve(refs.stub_tag)
+                if stub_rc == 0:
+                    src_sha = src_out
+                    stub_sha = stub_out
+                    src_pinned = refs.pinned(refs.src_tag, src_sha)
+                    stub_pinned = refs.pinned(refs.stub_tag, stub_sha)
+                    online_ready = True
+                else:
+                    notes.append(f"GHCR stub lookup unavailable ({stub_err}); falling back to cached indexes")
+            else:
+                notes.append(f"GHCR source lookup unavailable ({src_err}); falling back to cached indexes")
+
+        seen_codegen_keys: set[str] = set()
+        first_static_candidate: dict | None = None
+        first_index_failure: dict | None = None
+        identical_patch_commits: list[str] = []
+
+        for commit in candidates:
+            short = commit[:12]
+            tree_cache: dict[str, dict[str, str]] = {}
+            blob_cache: dict[str, bytes] = {}
+            try:
+                check_paths = list(
+                    dict.fromkeys(NON_PATCH_ANCHOR_PATHS + ["version.lock", "ci/epochs.json"])
+                )
+                all_oids: list[str] = []
+                for rel in check_paths:
+                    tree_cache[rel] = _git_ls_tree_regular(commit, rel)
+                    all_oids.extend(tree_cache[rel].values())
+                blob_cache.update(_git_cat_blobs(all_oids))
+
+                for rel in NON_PATCH_ANCHOR_PATHS:
+                    a_map = {p: blob_cache[oid] for p, oid in tree_cache[rel].items()}
+                    if a_map != working_files[rel]:
+                        raise UseStandardPlan(f"Non-patch input changed since {short}: {rel}")
+
+                lock_a = parse_lock_text(
+                    blob_cache[tree_cache["version.lock"]["version.lock"]].decode("utf-8")
+                )
+                for key in ("CHROMIUM_REV", "XCODE_BUILD", "BUNDLE_ID_PREFIX"):
+                    if lock_a.get(key) != lock_h.get(key):
+                        raise UseStandardPlan(f"version.lock {key} changed since {short}")
+
+                epochs_a = json.loads(
+                    blob_cache[tree_cache["ci/epochs.json"]["ci/epochs.json"]].decode("utf-8")
+                )
+                for stage_name in ("codegen", "apple", "compile"):
+                    if epochs_a.get(stage_name) != epochs_h.get(stage_name):
+                        raise UseStandardPlan(
+                            f"ci/epochs.json {stage_name} epoch changed since {short}"
+                        )
+
+                def stage_key_a(stage: str, *extra: str) -> str:
+                    return digest_at_commit(
+                        commit,
+                        f"={stage}",
+                        f"=epoch:{epochs_a[stage]}",
+                        *extra,
+                        *STAGE_FILES[stage],
+                        tree_cache=tree_cache,
+                        blob_cache=blob_cache,
+                    )
+
+                try:
+                    impact = patch_impact.analyze(commit, ROOT)
+                except UseStandardPlan as exc:
+                    if not baseline and str(exc) == "No implementation edits found in active patches":
+                        identical_patch_commits.append(short)
+                        continue
+                    raise
+
+                idx_data: dict | None = None
+                index_source = "none"
+                k_codegen_a = ""
+
+                if online_ready and refs is not None:
+                    k_codegen_a = stage_key_a(
+                        "codegen",
+                        f"=src:{src_sha}",
+                        f"=stub:{stub_sha}",
+                        f"=prefix:{lock_a['BUNDLE_ID_PREFIX']}",
+                        *COMMON,
+                    )
+                    if k_codegen_a in seen_codegen_keys:
+                        continue
+                    seen_codegen_keys.add(k_codegen_a)
+                    k_apple_a = stage_key_a(
+                        "apple", f"=codegen:{k_codegen_a}", f"=xcode:{lock_a['XCODE_BUILD']}"
+                    )
+
+                    cached_path = _cached_index_path(cache_dir, k_codegen_a)
+                    if cached_path.is_file():
+                        try:
+                            idx_data = validate_graph_index(
+                                json.loads(cached_path.read_text(encoding="utf-8")),
+                                expected_k_codegen=k_codegen_a,
+                                expected_src_ref=src_pinned,
+                                expected_stub_ref=stub_pinned,
+                            )
+                            index_source = "cache"
+                        except (UseStandardPlan, json.JSONDecodeError, OSError):
+                            idx_data = None
+
+                    if idx_data is None:
+                        index_ref_a = f"{cache_repo}:index-{k_codegen_a}"
+                        codegen_ref_a = f"{cache_repo}:codegen-{k_codegen_a}"
+                        apple_ref_a = f"{cache_repo}:apple-{k_apple_a}"
+                        idx_rc, idx_sha, idx_err = client.resolve(index_ref_a)
+                        if idx_rc == 0:
+                            cg_rc, _, _ = client.resolve(codegen_ref_a)
+                            ap_rc, _, _ = client.resolve(apple_ref_a)
+                            if cg_rc != 0 or ap_rc != 0:
+                                fallback_reasons.append(
+                                    f"{short}: index exists in GHCR but codegen or apple checkpoint missing"
+                                )
+                                continue
+                            pulled = client.pull_graph_index(refs.pinned(index_ref_a, idx_sha))
+                            idx_data = validate_graph_index(
+                                pulled,
+                                expected_k_codegen=k_codegen_a,
+                                expected_src_ref=src_pinned,
+                                expected_stub_ref=stub_pinned,
+                            )
+                            _save_cached_index(cache_dir, k_codegen_a, idx_data)
+                            index_source = "ghcr"
+                        elif idx_rc == 1:
+                            cg_rc, _, _ = client.resolve(codegen_ref_a)
+                            ap_rc, _, _ = client.resolve(apple_ref_a)
+                            if cg_rc == 0 and ap_rc == 0:
+                                fallback_reasons.append(
+                                    f"{short}: codegen+apple live without index-{k_codegen_a} "
+                                    f"(run backfill_index_only=true on {short})"
+                                )
+                            else:
+                                fallback_reasons.append(f"{short}: missing index-{k_codegen_a}")
+                            continue
+                        else:
+                            notes.append(
+                                f"GHCR query for {index_ref_a} failed ({idx_err}); falling back to static check"
+                            )
+                else:
+                    # Match any cached graph_index.json cryptographically by recomputing k_codegen
+                    # against its recorded src_ref and stub_ref digests.
+                    for _, candidate_idx in cached_entries:
+                        c_src_ref = candidate_idx.get("src_ref", "")
+                        c_stub_ref = candidate_idx.get("stub_ref", "")
+                        c_k = candidate_idx.get("k_codegen", "")
+                        if (
+                            not isinstance(c_src_ref, str)
+                            or not isinstance(c_stub_ref, str)
+                            or not isinstance(c_k, str)
+                            or "@sha256:" not in c_src_ref
+                            or "@sha256:" not in c_stub_ref
+                        ):
+                            continue
+                        c_src_sha = c_src_ref.split("@", 1)[1]
+                        c_stub_sha = c_stub_ref.split("@", 1)[1]
+                        computed_k = stage_key_a(
+                            "codegen",
+                            f"=src:{c_src_sha}",
+                            f"=stub:{c_stub_sha}",
+                            f"=prefix:{lock_a['BUNDLE_ID_PREFIX']}",
+                            *COMMON,
+                        )
+                        if computed_k != c_k:
+                            continue
+                        try:
+                            idx_data = validate_graph_index(
+                                candidate_idx,
+                                expected_k_codegen=computed_k,
+                                expected_src_ref=c_src_ref,
+                                expected_stub_ref=c_stub_ref,
+                            )
+                            k_codegen_a = computed_k
+                            index_source = "cache"
+                            break
+                        except UseStandardPlan:
+                            continue
+
+                if idx_data is None:
+                    if first_static_candidate is None:
+                        first_static_candidate = {
+                            "commit": commit,
+                            "k_codegen": k_codegen_a,
+                            "changed_sources": sorted(impact.changed_sources),
+                        }
+                    if not cached_entries and not online_ready:
+                        break
+                    continue
+
+                (
+                    unsafe_hits,
+                    unmapped_sources,
+                    apple_object_hits,
+                    affected_shards,
+                    shard_objects,
+                ) = _evaluate_index_against_impact(impact, idx_data)
+
+                if unsafe_hits or unmapped_sources:
+                    commit_reasons: list[str] = []
+                    for src, why in sorted(unsafe_hits.items()):
+                        commit_reasons.append(f"{short}: Edited source {src} is marked unsafe ({why})")
+                    for src in unmapped_sources:
+                        commit_reasons.append(
+                            f"{short}: Edited source {src} has no mapped Chrome object in anchor index"
+                        )
+                    fallback_reasons.extend(commit_reasons)
+                    if first_index_failure is None:
+                        first_index_failure = {
+                            "anchor_commit": commit,
+                            "k_codegen": k_codegen_a,
+                            "index_source": index_source,
+                            "changed_sources": sorted(impact.changed_sources),
+                            "unsafe_hits": unsafe_hits,
+                            "unmapped_sources": unmapped_sources,
+                            "apple_object_hits": apple_object_hits,
+                            "affected_shards": affected_shards,
+                            "shard_objects": shard_objects,
+                        }
+                    continue
+
+                return {
+                    "verdict": "INCREMENTAL",
+                    "index_verified": True,
+                    "index_source": index_source,
+                    "anchor_commit": commit,
+                    "k_codegen": k_codegen_a,
+                    "changed_sources": sorted(impact.changed_sources),
+                    "unsafe_hits": {},
+                    "unmapped_sources": [],
+                    "apple_object_hits": apple_object_hits,
+                    "affected_shards": affected_shards,
+                    "shard_objects": shard_objects,
+                    "fallback_reasons": fallback_reasons,
+                    "notes": notes,
+                }
+            except (UseStandardPlan, json.JSONDecodeError, UnicodeDecodeError, KeyError, OSError) as exc:
+                fallback_reasons.append(f"{short}: {exc}")
+                continue
+
+        if first_index_failure is not None:
+            return {
+                "verdict": "FULL",
+                "index_verified": True,
+                "index_source": first_index_failure["index_source"],
+                "anchor_commit": first_index_failure["anchor_commit"],
+                "k_codegen": first_index_failure["k_codegen"],
+                "changed_sources": first_index_failure["changed_sources"],
+                "unsafe_hits": first_index_failure["unsafe_hits"],
+                "unmapped_sources": first_index_failure["unmapped_sources"],
+                "apple_object_hits": first_index_failure["apple_object_hits"],
+                "affected_shards": first_index_failure["affected_shards"],
+                "shard_objects": first_index_failure["shard_objects"],
+                "fallback_reasons": fallback_reasons,
+                "notes": notes,
+            }
+
+        if first_static_candidate is not None:
+            notes.append(
+                f"No matching cached graph_index.json found in {cache_dir}; "
+                "unsafe_sources, apple_object_sources, and affected shard mapping could not be verified."
+            )
+            return {
+                "verdict": "INCREMENTAL",
+                "index_verified": False,
+                "index_source": "none",
+                "anchor_commit": first_static_candidate["commit"],
+                "k_codegen": first_static_candidate["k_codegen"],
+                "changed_sources": first_static_candidate["changed_sources"],
+                "unsafe_hits": {},
+                "unmapped_sources": [],
+                "apple_object_hits": [],
+                "affected_shards": [],
+                "shard_objects": {},
+                "fallback_reasons": fallback_reasons,
+                "notes": notes,
+            }
+
+        if not fallback_reasons and identical_patch_commits:
+            fallback_reasons.append(
+                f"No implementation edits found in active patches relative to scanned commits "
+                f"({', '.join(identical_patch_commits[:5])})"
+            )
+
+        return {
+            "verdict": "FULL",
+            "index_verified": False,
+            "index_source": "none",
+            "anchor_commit": candidates[0] if baseline else "",
+            "k_codegen": "",
+            "changed_sources": [],
+            "unsafe_hits": {},
+            "unmapped_sources": [],
+            "apple_object_hits": [],
+            "affected_shards": [],
+            "shard_objects": {},
+            "fallback_reasons": fallback_reasons,
+            "notes": notes,
+        }
+
+
+class _null_context:
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+
+def format_check_incremental(report: dict) -> str:
+    verdict = report["verdict"]
+    if verdict == "INCREMENTAL":
+        if report["index_verified"]:
+            headline = f"INCREMENTAL (index verified via {report['index_source']})"
+        else:
+            headline = "INCREMENTAL (static only — graph index unavailable)"
+    else:
+        headline = "FULL"
+
+    lines = [f"Verdict: {headline}"]
+    if report["anchor_commit"]:
+        k_suffix = f" (k_codegen={report['k_codegen']})" if report["k_codegen"] else ""
+        lines.append(f"Anchor:  {report['anchor_commit'][:12]}{k_suffix}")
+
+    changed = report["changed_sources"]
+    if changed:
+        lines.append(f"Changed sources ({len(changed)}):")
+        for src in changed:
+            lines.append(f"  - {src}")
+
+    if report["index_verified"]:
+        unsafe = report["unsafe_hits"]
+        if unsafe:
+            lines.append(f"Unsafe hits ({len(unsafe)}):")
+            for src, why in sorted(unsafe.items()):
+                lines.append(f"  - {src}: {', '.join(why)}")
+        else:
+            lines.append("Unsafe hits: none")
+
+        unmapped = report["unmapped_sources"]
+        if unmapped:
+            lines.append(f"Unmapped sources ({len(unmapped)}):")
+            for src in unmapped:
+                lines.append(f"  - {src}")
+
+        apple_hits = report["apple_object_hits"]
+        lines.append(
+            f"Apple-object hits ({len(apple_hits)}): {', '.join(apple_hits)}"
+            if apple_hits
+            else "Apple-object hits: none"
+        )
+
+        shards = report["affected_shards"]
+        lines.append(f"Affected shards ({len(shards)}): {shards}")
+        for shard_str, objs in report["shard_objects"].items():
+            lines.append(f"  shard {shard_str}: {', '.join(objs)}")
+    elif verdict == "INCREMENTAL":
+        lines.append("Unsafe hits: unverified (no cached graph_index.json)")
+        lines.append("Apple-object hits: unverified (no cached graph_index.json)")
+        lines.append("Affected shards: unverified (no cached graph_index.json)")
+
+    if report["fallback_reasons"]:
+        lines.append("Fallback reasons:")
+        for reason in report["fallback_reasons"][:10]:
+            lines.append(f"  - {reason}")
+
+    if report["notes"]:
+        lines.append("Notes:")
+        for note in report["notes"]:
+            lines.append(f"  - {note}")
+
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("phase", choices=("preflight", "plan", "refs", "check"))
+    ap.add_argument("phase", choices=("preflight", "plan", "refs", "check", "check-incremental"))
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     ap.add_argument("--with-app-groups", default="false")
-    args = ap.parse_args()
+    ap.add_argument("--baseline", default="", help="Anchor git ref for check-incremental")
+    ap.add_argument(
+        "--cache-dir",
+        type=pathlib.Path,
+        default=DEFAULT_GRAPH_INDEX_CACHE_DIR,
+        help=f"Cache directory for downloaded graph_index.json files (default: {DEFAULT_GRAPH_INDEX_CACHE_DIR})",
+    )
+    ap.add_argument(
+        "--offline",
+        action="store_true",
+        help="Do not query GHCR during check-incremental; use cached indexes or static check only",
+    )
+    ap.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit JSON output for check-incremental",
+    )
+    args = ap.parse_args(argv)
     if args.phase == "check":
         check_classification()
         print("==> key input classification is complete")
@@ -998,6 +1744,22 @@ def main() -> int:
         preflight(args.repo)
     elif args.phase == "plan":
         plan(args.repo, args.with_app_groups)
+    elif args.phase == "check-incremental":
+        try:
+            report = check_incremental(
+                repo=args.repo,
+                baseline=args.baseline,
+                cache_dir=args.cache_dir,
+                offline=args.offline,
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if args.as_json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print(format_check_incremental(report))
+        return 0 if report["verdict"] == "INCREMENTAL" else 2
     else:
         print_refs(args.repo)
     return 0

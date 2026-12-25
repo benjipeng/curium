@@ -9,12 +9,15 @@ patch sections across the full active `patches/series` queue.
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
+import json
 import os
 import pathlib
 import posixpath
 import re
 import subprocess
+import sys
 
 IMPLEMENTATION_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".m", ".mm"})
 DENY_BASENAME_TOKENS = ("_inl.", "-inl.", "_inc.", "-inc.", ".inl.", ".inc.")
@@ -421,3 +424,105 @@ def analyze(anchor_commit: str, root: pathlib.Path) -> PatchImpact:
         changed_sources=frozenset(changed_sources),
         ordered_sections=ordered_sections,
     )
+
+
+def _resolve_anchor_commit(anchor: str, root: pathlib.Path) -> str:
+    if not root.is_dir():
+        raise ValueError(f"Repository root does not exist: {root}")
+    if not anchor or anchor.startswith("-"):
+        raise ValueError(f"Invalid --anchor ref: {anchor!r}")
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{anchor}^{{commit}}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or f"exit {proc.returncode}"
+        raise ValueError(f"Cannot resolve anchor ref {anchor!r}: {detail}")
+    return proc.stdout.strip()
+
+
+def main(argv: list[str] | None = None) -> int:
+    default_root = pathlib.Path(__file__).resolve().parent.parent
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--anchor",
+        default="HEAD~1",
+        help="Git commit/ref to compare working-tree patches/ against (default: HEAD~1)",
+    )
+    ap.add_argument(
+        "--root",
+        type=pathlib.Path,
+        default=default_root,
+        help="Repository root containing patches/ (default: repo root)",
+    )
+    ap.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit machine-readable JSON output",
+    )
+    args = ap.parse_args(argv)
+
+    root = args.root.resolve()
+    try:
+        anchor_sha = _resolve_anchor_commit(args.anchor, root)
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        impact = analyze(anchor_sha, root)
+    except UseStandardPlan as exc:
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "status": "use_standard_plan",
+                        "anchor": anchor_sha,
+                        "reason": str(exc),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(f"USE_STANDARD_PLAN (anchor {anchor_sha[:12]}): {exc}")
+        return 2
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    sources = sorted(impact.changed_sources)
+    patch_map = {
+        src: [name for name, _ in impact.ordered_sections[src]] for src in sources
+    }
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "status": "pure_impl",
+                    "anchor": anchor_sha,
+                    "changed_sources": sources,
+                    "patch_map": patch_map,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(f"PURE_IMPL (anchor {anchor_sha[:12]})")
+        print(f"Changed implementation sources ({len(sources)}):")
+        for src in sources:
+            patches = patch_map[src]
+            suffix = ", ".join(patches) if patches else "reverted to upstream"
+            print(f"  {src} [{suffix}]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

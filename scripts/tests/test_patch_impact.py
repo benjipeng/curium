@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import pathlib
 import subprocess
 import sys
@@ -464,6 +467,56 @@ class PatchImpactUnitTests(unittest.TestCase):
             data = (REPO_ROOT / "patches" / name).read_bytes()
             _, secs = parse_patch_sections(data, REPO_ROOT)
             self.assertGreater(len(secs), 0, f"{name} parsed 0 sections")
+
+    def test_cli_pure_impl_use_standard_plan_and_usage_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            anchor = init_patch_repo(
+                root,
+                {
+                    "patches/series": b"0001-p.patch\n",
+                    "patches/0001-p.patch": make_form_a(SRC_A, "old", "v1") + make_form_a(SRC_H, "h1", "h2"),
+                },
+            )
+
+            # Pure-impl delta -> exit 0 in both text and JSON modes.
+            (root / "patches/0001-p.patch").write_bytes(
+                make_form_a(SRC_A, "old", "v2") + make_form_a(SRC_H, "h1", "h2")
+            )
+            out_txt = io.StringIO()
+            with contextlib.redirect_stdout(out_txt):
+                rc_txt = patch_impact.main(["--anchor", anchor, "--root", str(root)])
+            self.assertEqual(rc_txt, 0)
+            self.assertIn("PURE_IMPL", out_txt.getvalue())
+            self.assertIn(SRC_A, out_txt.getvalue())
+
+            out_json = io.StringIO()
+            with contextlib.redirect_stdout(out_json):
+                rc_json = patch_impact.main(["--anchor", anchor, "--root", str(root), "--json"])
+            self.assertEqual(rc_json, 0)
+            parsed = json.loads(out_json.getvalue())
+            self.assertEqual(parsed["status"], "pure_impl")
+            self.assertEqual(parsed["anchor"], anchor)
+            self.assertEqual(parsed["changed_sources"], [SRC_A])
+            self.assertEqual(parsed["patch_map"], {SRC_A: ["0001-p.patch"]})
+
+            # Header edit -> exit 2 (UseStandardPlan) in both text and JSON modes.
+            (root / "patches/0001-p.patch").write_bytes(
+                make_form_a(SRC_A, "old", "v1") + make_form_a(SRC_H, "h1", "h3")
+            )
+            out_std = io.StringIO()
+            with contextlib.redirect_stdout(out_std):
+                rc_std = patch_impact.main(["--anchor", anchor, "--root", str(root), "--json"])
+            self.assertEqual(rc_std, 2)
+            parsed_std = json.loads(out_std.getvalue())
+            self.assertEqual(parsed_std["status"], "use_standard_plan")
+            self.assertIn("implementation-only", parsed_std["reason"])
+
+            # Bad anchor ref -> exit 1.
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc_bad = patch_impact.main(["--anchor", "nonexistent-ref-xyz", "--root", str(root)])
+            self.assertEqual(rc_bad, 1)
 
 
 if __name__ == "__main__":

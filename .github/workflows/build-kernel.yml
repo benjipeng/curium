@@ -208,7 +208,7 @@ jobs:
       - name: Persist ccache bucket
         continue-on-error: true
         if: always() && steps.check.outputs.done == 'false'
-        run: ./scripts/stage.sh codegen persist-cache
+        run: ./scripts/persist_ccache_bucket.sh --tag "${CHROMIUM_REV}-codegen"
       - name: Summary
         continue-on-error: true
         if: always() && steps.check.outputs.done == 'false'
@@ -304,7 +304,7 @@ jobs:
 
   compile:
     name: 3 Compile shard ${{ matrix.target.shard }} (Linux)
-    needs: [plan, codegen, apple, verify_apple_objects]
+    needs: [plan, codegen, apple]
     if: ${{ !failure() && !cancelled() && !inputs.verify_only && needs.plan.outputs.run_compile == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 185
@@ -372,7 +372,7 @@ jobs:
       - name: Persist ccache bucket
         continue-on-error: true
         if: always() && steps.check.outputs.done == 'false'
-        run: ./scripts/stage.sh compile persist-cache
+        run: ./scripts/persist_ccache_bucket.sh --tag "${CHROMIUM_REV}-shard-${SHARD_INDEX}"
       - name: Summary
         continue-on-error: true
         if: always() && steps.check.outputs.done == 'false'
@@ -449,6 +449,7 @@ jobs:
       LINK_REF: ${{ needs.plan.outputs.link_ref }}
       CHROMIUM_VERSION: ${{ needs.plan.outputs.chromium_version }}
       WITH_APP_GROUPS: ${{ inputs.with_app_groups }}
+      RECLAIM_MAC_MIN_FREE_GB: "20"
     steps:
       - uses: actions/checkout@v5
       - run: ./scripts/stage.sh package run

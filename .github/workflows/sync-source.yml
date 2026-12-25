@@ -62,7 +62,7 @@ jobs:
 
       - name: Reclaim runner disk space
         if: steps.check.outputs.skip != 'true'
-        run: ./scripts/reclaim_disk_linux.sh
+        run: ./scripts/reclaim_disk_linux.sh --force
 
       - name: Fetch, prune, and verify patch queue
         if: steps.check.outputs.skip != 'true'
