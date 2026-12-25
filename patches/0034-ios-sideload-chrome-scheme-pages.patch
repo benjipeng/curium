@@ -45,10 +45,10 @@ index a5b1370..641f75e 100644
                    browser_context_, frame_tree_node->current_frame_host(),
                    frame_tree_node->current_frame_host()
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 29fb697..41d93c8 100644
+index d3b89b6..0d37e09 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -13457,8 +13457,16 @@ void RenderFrameHostImpl::CommitNavigation(
+@@ -13485,8 +13485,16 @@ void RenderFrameHostImpl::CommitNavigation(
                    subresource_loader_factories_config.ukm_source_id()),
                devtools_instrumentation::WillCreateURLLoaderFactoryParams::
                    ForFrame(this));
@@ -64,7 +64,7 @@ index 29fb697..41d93c8 100644
 +#endif
      }
  
-     subresource_loader_factories->pending_isolated_world_factories() =
+     // Documents in MHTML frame trees load their subresources only from the
 diff --git a/ios/web/content/content_browser_context.h b/ios/web/content/content_browser_context.h
 index 824ce80..615f252 100644
 --- a/ios/web/content/content_browser_context.h

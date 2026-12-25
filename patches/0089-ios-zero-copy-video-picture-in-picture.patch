@@ -80,7 +80,7 @@ index 193ffd3..57ce703 100644
  
  void PictureInPictureSession::NotifyPictureInPictureStateChanged(
 diff --git a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
-index 216a175..867603b 100644
+index 13650fa..4ad68f1 100644
 --- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
 +++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
 @@ -7,12 +7,14 @@
@@ -158,10 +158,10 @@ index 216a175..867603b 100644
 +#if BUILDFLAG(IS_IOS)
 +  CancelPendingNativeStart();
 +#endif
-   if (!window_ || !window_->IsVisible())
-     return;
- 
-@@ -390,6 +438,198 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
+   // Nothing to close if the overlay window was never created or has already
+   // been destroyed.
+   if (!window_) {
+@@ -407,6 +455,198 @@ PictureInPictureResult VideoPictureInPictureWindowControllerImpl::StartSession(
    return result;
  }
  
@@ -360,7 +360,7 @@ index 216a175..867603b 100644
  void VideoPictureInPictureWindowControllerImpl::
      RequestImmersivePlaybackConfirmation(
          const content::ImmersiveOptions& default_options,
-@@ -408,6 +648,11 @@ void VideoPictureInPictureWindowControllerImpl::
+@@ -425,6 +665,11 @@ void VideoPictureInPictureWindowControllerImpl::
  
  void VideoPictureInPictureWindowControllerImpl::OnServiceDeleted(
      PictureInPictureServiceImpl* service) {
@@ -372,7 +372,7 @@ index 216a175..867603b 100644
    if (!active_session_ || active_session_->service() != service)
      return;
  
-@@ -689,6 +934,10 @@ void VideoPictureInPictureWindowControllerImpl::MediaMutedStatusChanged(
+@@ -714,6 +959,10 @@ void VideoPictureInPictureWindowControllerImpl::MediaMutedStatusChanged(
  }
  
  void VideoPictureInPictureWindowControllerImpl::WebContentsDestroyed() {
@@ -383,7 +383,7 @@ index 216a175..867603b 100644
    if (window_) {
      window_->Close();
    }
-@@ -700,6 +949,9 @@ void VideoPictureInPictureWindowControllerImpl::WebContentsDestroyed() {
+@@ -725,6 +974,9 @@ void VideoPictureInPictureWindowControllerImpl::WebContentsDestroyed() {
  void VideoPictureInPictureWindowControllerImpl::OnLeavingPictureInPicture(
      bool should_pause_video) {
    CHECK(active_session_, base::NotFatalUntil::M159);
@@ -393,7 +393,7 @@ index 216a175..867603b 100644
  
    if (IsPlayerActive() && should_pause_video) {
      // Pause the current video so there is only one video playing at a time.
-@@ -715,6 +967,12 @@ void VideoPictureInPictureWindowControllerImpl::OnLeavingPictureInPicture(
+@@ -740,6 +992,12 @@ void VideoPictureInPictureWindowControllerImpl::OnLeavingPictureInPicture(
  
  void VideoPictureInPictureWindowControllerImpl::CloseInternal(
      bool should_pause_video) {

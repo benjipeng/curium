@@ -159,10 +159,10 @@ index 2bb1d3588422245ee77144785e01a5bcb330c3c7..a942f8cfec5cb54409b93cc2055efda2
  using OsSettingsProviderImpl = OsSettingsProvider;
 diff --git a/ui/native_theme/os_settings_provider_ios.h b/ui/native_theme/os_settings_provider_ios.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..0bfdf36bd17a36ee79ec09deaea2739f9090068d
+index 0000000000000000000000000000000000000000..489888712a2db91d183254a7e3b97ed02bf9cf55
 --- /dev/null
 +++ b/ui/native_theme/os_settings_provider_ios.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,61 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -178,9 +178,11 @@ index 0000000000000000000000000000000000000000..0bfdf36bd17a36ee79ec09deaea2739f
 +
 +namespace ui {
 +
-+// [ios-blink-sideload] Reports the system's light or dark appearance, and when
-+// it changes, so that web pages can follow it (prefers-color-scheme) as they
-+// do in Safari. iOS had no provider, so pages always saw a light system.
++// [ios-blink-sideload] Reports the effective light or dark appearance of the
++// active window/scene (tracking both system appearance and per-window
++// `overrideUserInterfaceStyle`), and when it changes, so that web pages can
++// follow it (prefers-color-scheme) as they do in Safari. iOS had no provider,
++// so pages always saw a light system.
 +class COMPONENT_EXPORT(NATIVE_THEME) OsSettingsProviderIOS
 +    : public OsSettingsProvider {
 + public:
@@ -195,8 +197,8 @@ index 0000000000000000000000000000000000000000..0bfdf36bd17a36ee79ec09deaea2739f
 +  NativeTheme::PreferredColorScheme PreferredColorScheme() const override;
 +
 + private:
-+  // Starts observing the appearance of the app's window scenes. Main thread
-+  // only.
++  // Starts observing the appearance of the app's window scenes and windows.
++  // Main thread only.
 +  void ObserveScenes();
 +
 +  // Reads the appearance again, and notifies observers if it changed. Main
@@ -209,6 +211,11 @@ index 0000000000000000000000000000000000000000..0bfdf36bd17a36ee79ec09deaea2739f
 +
 +  std::unique_ptr<ObjCMembers> objc_members_;
 +
++  // Shared liveness flag cleared in the destructor so async main-queue setup
++  // blocks and callbacks cannot touch a destroyed provider.
++  std::shared_ptr<std::atomic<bool>> alive_ =
++      std::make_shared<std::atomic<bool>>(true);
++
 +  // Whether the appearance is dark. Atomic because in single-process mode the
 +  // renderer thread can read it too.
 +  std::atomic<bool> dark_{false};
@@ -219,10 +226,10 @@ index 0000000000000000000000000000000000000000..0bfdf36bd17a36ee79ec09deaea2739f
 +#endif  // UI_NATIVE_THEME_OS_SETTINGS_PROVIDER_IOS_H_
 diff --git a/ui/native_theme/os_settings_provider_ios.mm b/ui/native_theme/os_settings_provider_ios.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..12ea68265f1b60426660333c9a9e8e5edca52344
+index 0000000000000000000000000000000000000000..f026d69a1025fb98301fef3c8fb9f846b0eec2de
 --- /dev/null
 +++ b/ui/native_theme/os_settings_provider_ios.mm
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,302 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -237,59 +244,163 @@ index 0000000000000000000000000000000000000000..12ea68265f1b60426660333c9a9e8e5e
 +
 +namespace {
 +
-+// Whether the app's window scenes, and so the system, look dark. A scene in
-+// the foreground decides.
++// Returns the primary visible window for `window_scene`, preferring the key
++// window, then the first visible normal-level window, then any visible window.
++UIWindow* BestWindowForScene(UIWindowScene* window_scene) {
++  if (UIWindow* key_window = window_scene.keyWindow) {
++    if (!key_window.hidden) {
++      return key_window;
++    }
++  }
++  UIWindow* fallback_visible = nil;
++  for (UIWindow* window in window_scene.windows) {
++    if (window.hidden) {
++      continue;
++    }
++    if (window.windowLevel == UIWindowLevelNormal) {
++      return window;
++    }
++    if (!fallback_visible) {
++      fallback_visible = window;
++    }
++  }
++  return fallback_visible;
++}
++
++// Resolves the effective user interface style for `window_scene`, honoring a
++// per-window `overrideUserInterfaceStyle` (or resolved window trait
++// collection) before falling back to the scene's own trait collection.
++UIUserInterfaceStyle EffectiveStyleForScene(UIWindowScene* window_scene) {
++  if (UIWindow* window = BestWindowForScene(window_scene)) {
++    if (window.overrideUserInterfaceStyle != UIUserInterfaceStyleUnspecified) {
++      return window.overrideUserInterfaceStyle;
++    }
++    if (window.traitCollection.userInterfaceStyle !=
++        UIUserInterfaceStyleUnspecified) {
++      return window.traitCollection.userInterfaceStyle;
++    }
++  }
++  return window_scene.traitCollection.userInterfaceStyle;
++}
++
++// Whether the app's active window/scene looks dark. A foreground-active scene
++// decides, falling back to foreground-inactive and then any connected scene.
 +bool ScenesAreDark() {
-+  bool dark = false;
++  UIWindowScene* best_scene = nil;
 +  for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
 +    UIWindowScene* window_scene = base::apple::ObjCCast<UIWindowScene>(scene);
 +    if (!window_scene) {
 +      continue;
 +    }
-+    dark = window_scene.traitCollection.userInterfaceStyle ==
-+           UIUserInterfaceStyleDark;
 +    if (window_scene.activationState ==
 +        UISceneActivationStateForegroundActive) {
++      best_scene = window_scene;
 +      break;
 +    }
++    if (!best_scene ||
++        (best_scene.activationState !=
++             UISceneActivationStateForegroundInactive &&
++         window_scene.activationState ==
++             UISceneActivationStateForegroundInactive)) {
++      best_scene = window_scene;
++    }
 +  }
-+  return dark;
++  if (!best_scene) {
++    return false;
++  }
++  return EffectiveStyleForScene(best_scene) == UIUserInterfaceStyleDark;
 +}
 +
 +}  // namespace
 +
 +struct OsSettingsProviderIOS::ObjCMembers {
-+  // The trait change registration of each observed window scene.
++  // The trait change registration of each observed window scene (weak keys so
++  // scenes are never retained).
 +  NSMapTable<UIWindowScene*, id<UITraitChangeRegistration>>* __strong
-+      registrations;
++      scene_registrations;
++  // The trait change registration of each observed window (weak keys so
++  // windows are never retained or leaked).
++  NSMapTable<UIWindow*, id<UITraitChangeRegistration>>* __strong
++      window_registrations;
 +  id __strong scene_activation_token;
++  id __strong window_key_token;
++  id __strong window_visible_token;
 +};
 +
 +OsSettingsProviderIOS::OsSettingsProviderIOS(PriorityLevel priority_level)
 +    : OsSettingsProvider(priority_level),
 +      objc_members_(std::make_unique<ObjCMembers>()) {
-+  objc_members_->registrations = [NSMapTable weakToStrongObjectsMapTable];
++  objc_members_->scene_registrations = [NSMapTable weakToStrongObjectsMapTable];
++  objc_members_->window_registrations =
++      [NSMapTable weakToStrongObjectsMapTable];
 +  if (NSThread.isMainThread) {
 +    // No notification here: this runs while `Get()` creates the provider.
 +    ObserveScenes();
 +    dark_ = ScenesAreDark();
 +    return;
 +  }
-+  __block auto provider = this;
++  OsSettingsProviderIOS* provider = this;
++  std::shared_ptr<std::atomic<bool>> alive = alive_;
 +  dispatch_async(dispatch_get_main_queue(), ^{
++    if (!alive->load(std::memory_order_acquire)) {
++      return;
++    }
 +    provider->ObserveScenes();
 +    provider->UpdateAppearance();
 +  });
 +}
 +
 +OsSettingsProviderIOS::~OsSettingsProviderIOS() {
++  alive_->store(false, std::memory_order_release);
++  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
 +  if (objc_members_->scene_activation_token) {
-+    [NSNotificationCenter.defaultCenter
-+        removeObserver:objc_members_->scene_activation_token];
++    [center removeObserver:objc_members_->scene_activation_token];
++    objc_members_->scene_activation_token = nil;
 +  }
-+  for (UIWindowScene* scene in objc_members_->registrations) {
-+    [scene unregisterForTraitChanges:[objc_members_->registrations
-+                                         objectForKey:scene]];
++  if (objc_members_->window_key_token) {
++    [center removeObserver:objc_members_->window_key_token];
++    objc_members_->window_key_token = nil;
++  }
++  if (objc_members_->window_visible_token) {
++    [center removeObserver:objc_members_->window_visible_token];
++    objc_members_->window_visible_token = nil;
++  }
++
++  NSMapTable<UIWindow*, id<UITraitChangeRegistration>>* window_registrations =
++      objc_members_->window_registrations;
++  NSMapTable<UIWindowScene*, id<UITraitChangeRegistration>>*
++      scene_registrations = objc_members_->scene_registrations;
++  objc_members_->window_registrations = nil;
++  objc_members_->scene_registrations = nil;
++
++  void (^unregister_all)(void) = ^{
++    if (window_registrations) {
++      NSArray<UIWindow*>* windows =
++          [[window_registrations keyEnumerator] allObjects];
++      for (UIWindow* window in windows) {
++        if (id<UITraitChangeRegistration> registration =
++                [window_registrations objectForKey:window]) {
++          [window unregisterForTraitChanges:registration];
++        }
++      }
++      [window_registrations removeAllObjects];
++    }
++    if (scene_registrations) {
++      NSArray<UIWindowScene*>* scenes =
++          [[scene_registrations keyEnumerator] allObjects];
++      for (UIWindowScene* scene in scenes) {
++        if (id<UITraitChangeRegistration> registration =
++                [scene_registrations objectForKey:scene]) {
++          [scene unregisterForTraitChanges:registration];
++        }
++      }
++      [scene_registrations removeAllObjects];
++    }
++  };
++  if (NSThread.isMainThread) {
++    unregister_all();
++  } else {
++    dispatch_async(dispatch_get_main_queue(), unregister_all);
 +  }
 +}
 +
@@ -304,34 +415,113 @@ index 0000000000000000000000000000000000000000..12ea68265f1b60426660333c9a9e8e5e
 +}
 +
 +void OsSettingsProviderIOS::ObserveScenes() {
-+  __block auto provider = this;
-+  void (^observe)(UIScene*) = ^(UIScene* scene) {
-+    UIWindowScene* window_scene = base::apple::ObjCCast<UIWindowScene>(scene);
-+    NSMapTable* registrations = provider->objc_members_->registrations;
-+    if (!window_scene || [registrations objectForKey:window_scene]) {
++  OsSettingsProviderIOS* provider = this;
++  std::shared_ptr<std::atomic<bool>> alive = alive_;
++
++  void (^observe_window)(UIWindow*) = ^(UIWindow* window) {
++    if (!window) {
 +      return;
 +    }
-+    id<UITraitChangeRegistration> registration = [window_scene
++    NSMapTable<UIWindow*, id<UITraitChangeRegistration>>* registrations =
++        provider->objc_members_->window_registrations;
++    if (!registrations || [registrations objectForKey:window]) {
++      return;
++    }
++    id<UITraitChangeRegistration> registration = [window
 +        registerForTraitChanges:@[ [UITraitUserInterfaceStyle class] ]
 +                    withHandler:^(id<UITraitEnvironment> environment,
 +                                  UITraitCollection* previous) {
++                      if (!alive->load(std::memory_order_acquire)) {
++                        return;
++                      }
 +                      provider->UpdateAppearance();
 +                    }];
-+    [registrations setObject:registration forKey:window_scene];
++    [registrations setObject:registration forKey:window];
 +  };
++
++  void (^observe_scene)(id) = ^(id scene_obj) {
++    UIWindowScene* window_scene =
++        base::apple::ObjCCast<UIWindowScene>(scene_obj);
++    if (!window_scene) {
++      return;
++    }
++    NSMapTable<UIWindowScene*, id<UITraitChangeRegistration>>* registrations =
++        provider->objc_members_->scene_registrations;
++    if (registrations && ![registrations objectForKey:window_scene]) {
++      id<UITraitChangeRegistration> registration = [window_scene
++          registerForTraitChanges:@[ [UITraitUserInterfaceStyle class] ]
++                      withHandler:^(id<UITraitEnvironment> environment,
++                                    UITraitCollection* previous) {
++                        if (!alive->load(std::memory_order_acquire)) {
++                          return;
++                        }
++                        provider->UpdateAppearance();
++                      }];
++      [registrations setObject:registration forKey:window_scene];
++    }
++    for (UIWindow* window in window_scene.windows) {
++      observe_window(window);
++    }
++  };
++
 +  for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
-+    observe(scene);
++    observe_scene(scene);
 +  }
-+  // Scenes connect after the app starts, and the appearance can change while
-+  // the app is in the background.
-+  objc_members_->scene_activation_token = [NSNotificationCenter.defaultCenter
-+      addObserverForName:UISceneDidActivateNotification
-+                  object:nil
-+                   queue:nil
-+              usingBlock:^(NSNotification* notification) {
-+                observe(notification.object);
-+                provider->UpdateAppearance();
-+              }];
++
++  // Scenes and windows connect after the app starts, the appearance can change
++  // while the app is in the background, and embedders may apply per-window
++  // `overrideUserInterfaceStyle`.
++  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
++  objc_members_->scene_activation_token =
++      [center addObserverForName:UISceneDidActivateNotification
++                          object:nil
++                           queue:nil
++                      usingBlock:^(NSNotification* notification) {
++                        id object = notification.object;
++                        void (^handle)(void) = ^{
++                          if (!alive->load(std::memory_order_acquire)) {
++                            return;
++                          }
++                          observe_scene(object);
++                          provider->UpdateAppearance();
++                        };
++                        if (NSThread.isMainThread) {
++                          handle();
++                        } else {
++                          dispatch_async(dispatch_get_main_queue(), handle);
++                        }
++                      }];
++
++  void (^handle_window_notification)(NSNotification*) =
++      ^(NSNotification* notification) {
++        id object = notification.object;
++        void (^handle)(void) = ^{
++          if (!alive->load(std::memory_order_acquire)) {
++            return;
++          }
++          if (UIWindow* window = base::apple::ObjCCast<UIWindow>(object)) {
++            observe_scene(window.windowScene);
++            observe_window(window);
++          }
++          provider->UpdateAppearance();
++        };
++        if (NSThread.isMainThread) {
++          handle();
++        } else {
++          dispatch_async(dispatch_get_main_queue(), handle);
++        }
++      };
++
++  objc_members_->window_key_token =
++      [center addObserverForName:UIWindowDidBecomeKeyNotification
++                          object:nil
++                           queue:nil
++                      usingBlock:handle_window_notification];
++  objc_members_->window_visible_token =
++      [center addObserverForName:UIWindowDidBecomeVisibleNotification
++                          object:nil
++                           queue:nil
++                      usingBlock:handle_window_notification];
 +}
 +
 +void OsSettingsProviderIOS::UpdateAppearance() {
@@ -344,4 +534,3 @@ index 0000000000000000000000000000000000000000..12ea68265f1b60426660333c9a9e8e5e
 +}  // namespace ui
 -- 
 2.54.0 (Apple Git-157)
-

@@ -50,7 +50,7 @@ import patch_impact  # noqa: E402
 from patch_impact import UseStandardPlan  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SHARD_COUNT = 18  # Logical partitions. Changing it is a new partitioning: bump the compile epoch.
+SHARD_COUNT = 16  # Logical partitions. Changing it is a new partitioning: bump the compile epoch.
 ANCHOR_SEARCH_DEPTH = 30
 
 # Inputs that shape every stage from codegen on (scripts/stage.sh holds only

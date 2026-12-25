@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: chromium-blink-ios <noreply@github.com>
+Subject: [PATCH] iOS Curium: native can-suspend-locked storage xattrs and bounded code cache
+
+Stamp `com.apple.runningboard.can-suspend-locked` natively on IS_IOS in:
+- `base/files/file_posix.cc` (`CallFcntlFlock`, covering `base::File::Lock`
+  and LevelDB `ChromiumEnv::LockFile` -> `FilesystemImpl::LockFileLocal`)
+- `sql/vfs_wrapper.{h,cc}` (`Open` covering DB / `-wal` / `-journal` files
+  and `ShmMap` covering WAL `-shm` index files)
+
+Check the existing xattr first (`fgetxattr`/`getxattr`) so already-stamped
+files incur zero APFS metadata writes, and preserve `errno`.
+
+Also cap `IOSContentBrowserClient::GetGeneratedCodeCacheSettings` at 64 MiB
+instead of 0 (unbounded disk-percentage heuristic) so V8 bytecode/Wasm caches
+stay bounded on mobile flash storage.
+
+diff --git a/base/files/file_posix.cc b/base/files/file_posix.cc
+index c7cd86f6f5ea05704589403cc2cbe09641b417b7..e44d02d513c7a3f8211e89612bf9b5d9a7f7268e 100644
+--- a/base/files/file_posix.cc
++++ b/base/files/file_posix.cc
+@@ -36,6 +36,10 @@ static_assert(sizeof(base::stat_wrapper_t::st_size) >= 8);
+ #include "base/threading/scoped_blocking_call.h"
+ #include "build/build_config.h"
+ 
++#if BUILDFLAG(IS_IOS)
++#include <sys/xattr.h>
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "base/android/content_uri_utils.h"
+ #include "base/android/virtual_document_path.h"
+@@ -138,8 +142,36 @@ short FcntlFlockType(std::optional<File::LockMode> mode) {
+   NOTREACHED();
+ }
+ 
++#if BUILDFLAG(IS_IOS)
++// [ios-curium] Prevents RunningBoard 0xdead10cc termination when iOS suspends
++// the app while a POSIX advisory lock is held (e.g. LevelDB LOCK files). Reads
++// the xattr first so already-stamped files incur zero APFS metadata writes.
++void StampCanSuspendLockedFd(PlatformFile file) {
++  const int saved_errno = errno;
++  constexpr const char* kCanSuspendLockedAttr =
++      "com.apple.runningboard.can-suspend-locked";
++  constexpr uint8_t kCanSuspendLockedValue = 1;
++  uint8_t existing = 0;
++  const ssize_t got = fgetxattr(file, kCanSuspendLockedAttr, &existing,
++                                sizeof(existing), 0, 0);
++  if (got != static_cast<ssize_t>(sizeof(existing)) ||
++      existing != kCanSuspendLockedValue) {
++    if (got >= 0 || errno == ENOATTR || errno == ERANGE) {
++      (void)fsetxattr(file, kCanSuspendLockedAttr, &kCanSuspendLockedValue,
++                      sizeof(kCanSuspendLockedValue), 0, 0);
++    }
++  }
++  errno = saved_errno;
++}
++#endif
++
+ File::Error CallFcntlFlock(PlatformFile file,
+                            std::optional<File::LockMode> mode) {
++#if BUILDFLAG(IS_IOS)
++  if (mode.has_value()) {
++    StampCanSuspendLockedFd(file);
++  }
++#endif
+   struct flock lock;
+   lock.l_type = FcntlFlockType(std::move(mode));
+   lock.l_whence = SEEK_SET;
+diff --git a/ios/web/content/init/ios_content_browser_client.cc b/ios/web/content/init/ios_content_browser_client.cc
+index 342d30b46c7bd4ef2c58367bae11c4156073c560..8a5fa5ac0fb12cf51df1447b1bf262b09574b6da 100644
+--- a/ios/web/content/init/ios_content_browser_client.cc
++++ b/ios/web/content/init/ios_content_browser_client.cc
+@@ -275,10 +275,12 @@ IOSContentBrowserClient::GetWebContentsViewDelegate(
+ content::GeneratedCodeCacheSettings
+ IOSContentBrowserClient::GetGeneratedCodeCacheSettings(
+     content::BrowserContext* context) {
+-  // If we pass 0 for size, disk_cache will pick a default size using the
+-  // heuristics based on available disk size. These are implemented in
+-  // disk_cache::PreferredCacheSize in net/disk_cache/cache_util.cc.
+-  return content::GeneratedCodeCacheSettings(true, 0, context->GetPath());
++  // [ios-curium] Cap generated V8 bytecode/Wasm code caches explicitly on
++  // mobile flash storage rather than passing 0 (which lets disk_cache grow
++  // proportionally to available device storage).
++  constexpr int kMaxGeneratedCodeCacheSizeBytes = 64 * 1024 * 1024;
++  return content::GeneratedCodeCacheSettings(
++      true, kMaxGeneratedCodeCacheSizeBytes, context->GetPath());
+ }
+ 
+ std::unique_ptr<content::DevToolsManagerDelegate>
+diff --git a/sql/vfs_wrapper.cc b/sql/vfs_wrapper.cc
+index 763ed71b7099a345c6342c6ac083f6f4e9bda4de..b4f8f7a422f875e5bd8178e2e93e50c5ca6168e5 100644
+--- a/sql/vfs_wrapper.cc
++++ b/sql/vfs_wrapper.cc
+@@ -22,6 +22,14 @@
+ #include "base/files/file_util.h"
+ #endif
+ 
++#if BUILDFLAG(IS_IOS)
++#include <cerrno>
++#include <cstdint>
++#include <sys/xattr.h>
++
++#include <string>
++#endif
++
+ #if BUILDFLAG(IS_FUCHSIA)
+ #include "sql/vfs_wrapper_fuchsia.h"
+ #endif
+@@ -55,6 +63,33 @@ sqlite3_file* GetWrappedFile(sqlite3_file* wrapper_file) {
+   return AsVfsFile(wrapper_file)->wrapped_file;
+ }
+ 
++#if BUILDFLAG(IS_IOS)
++// [ios-curium] Stamps `com.apple.runningboard.can-suspend-locked` on SQLite
++// database and sidecar files (-wal/-shm/-journal) so iOS RunningBoard does not
++// terminate the process with 0xdead10cc if suspended while SQLite holds locks.
++// Reads the xattr first so already-stamped files incur zero APFS writes.
++void StampCanSuspendLockedPath(const char* path) {
++  if (!path || *path == '\0') {
++    return;
++  }
++  const int saved_errno = errno;
++  constexpr const char* kCanSuspendLockedAttr =
++      "com.apple.runningboard.can-suspend-locked";
++  constexpr uint8_t kCanSuspendLockedValue = 1;
++  uint8_t existing = 0;
++  const ssize_t got = getxattr(path, kCanSuspendLockedAttr, &existing,
++                               sizeof(existing), 0, XATTR_NOFOLLOW);
++  if (got != static_cast<ssize_t>(sizeof(existing)) ||
++      existing != kCanSuspendLockedValue) {
++    if (got >= 0 || errno == ENOATTR || errno == ERANGE) {
++      (void)setxattr(path, kCanSuspendLockedAttr, &kCanSuspendLockedValue,
++                     sizeof(kCanSuspendLockedValue), 0, XATTR_NOFOLLOW);
++    }
++  }
++  errno = saved_errno;
++}
++#endif
++
+ int Close(sqlite3_file* sqlite_file) {
+   // On Windows, the file lock is taken with a call to LockFileEx using the
+   // flags 'LOCKFILE_FAIL_IMMEDIATELY'. The documentation states the fhe lock
+@@ -156,8 +191,19 @@ int DeviceCharacteristics(sqlite3_file* sqlite_file)
+ int ShmMap(sqlite3_file *sqlite_file, int region, int size,
+            int extend, void volatile **pp) {
+   sqlite3_file* wrapped_file = GetWrappedFile(sqlite_file);
+-  return wrapped_file->pMethods->xShmMap(
++  int rc = wrapped_file->pMethods->xShmMap(
+       wrapped_file, region, size, extend, pp);
++#if BUILDFLAG(IS_IOS)
++  if (rc == SQLITE_OK && pp != nullptr && *pp != nullptr) {
++    VfsFile* file = AsVfsFile(sqlite_file);
++    if (!file->shm_stamped && !file->file_name.empty()) {
++      const std::string shm_path = file->file_name + "-shm";
++      StampCanSuspendLockedPath(shm_path.c_str());
++      file->shm_stamped = true;
++    }
++  }
++#endif
++  return rc;
+ }
+ 
+ int ShmLock(sqlite3_file *sqlite_file, int ofst, int n, int flags) {
+@@ -172,6 +218,11 @@ void ShmBarrier(sqlite3_file *sqlite_file) {
+ 
+ int ShmUnmap(sqlite3_file *sqlite_file, int del) {
+   sqlite3_file* wrapped_file = GetWrappedFile(sqlite_file);
++#if BUILDFLAG(IS_IOS)
++  if (del) {
++    AsVfsFile(sqlite_file)->shm_stamped = false;
++  }
++#endif
+   return wrapped_file->pMethods->xShmUnmap(wrapped_file, del);
+ }
+ 
+@@ -227,6 +278,12 @@ int Open(sqlite3_vfs* vfs, const char* file_name, sqlite3_file* wrapper_file,
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_IOS)
++  if (file_name && *file_name != '\0') {
++    StampCanSuspendLockedPath(file_name);
++  }
++#endif
++
+   // |iVersion| determines what methods SQLite may call on the instance.
+   // Having the methods which can't be proxied return an error may cause SQLite
+   // to operate differently than if it didn't call those methods at all. To be
+@@ -250,6 +307,11 @@ int Open(sqlite3_vfs* vfs, const char* file_name, sqlite3_file* wrapper_file,
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+   file->file_name = file_name;
++#elif BUILDFLAG(IS_IOS)
++  if (file_name && *file_name != '\0' &&
++      (desired_flags & SQLITE_OPEN_MAIN_DB)) {
++    file->file_name = file_name;
++  }
+ #endif
+ 
+   if (wrapped_file->pMethods->iVersion == 1) {
+diff --git a/sql/vfs_wrapper.h b/sql/vfs_wrapper.h
+index a516104ddf09ba34b0c13d67b6c404a53df25902..4bb4e9eca89c8115190c2ef8a77ba8312698f634 100644
+--- a/sql/vfs_wrapper.h
++++ b/sql/vfs_wrapper.h
+@@ -9,7 +9,7 @@
+ #include "build/build_config.h"
+ #include "third_party/sqlite/sqlite3.h"
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_IOS)
+ #include <string>
+ #endif
+ 
+@@ -39,9 +39,12 @@ struct VfsFile {
+   // This field is not a raw_ptr<> because it was filtered by the rewriter for:
+   // #reinterpret-cast-trivial-type
+   RAW_PTR_EXCLUSION sqlite3_file* wrapped_file;
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_IOS)
+   std::string file_name;
+ #endif
++#if BUILDFLAG(IS_IOS)
++  bool shm_stamped = false;
++#endif
+ };
+ 
+ }  // namespace sql
+-- 
+2.54.0 (Apple Git-157)

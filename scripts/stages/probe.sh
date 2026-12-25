@@ -160,6 +160,9 @@ obj/third_party/blink/common/common/curium_fingerprint_config.o
 obj/third_party/blink/renderer/core/core/navigator_concurrent_hardware.o
 obj/third_party/blink/renderer/core/core/timezone_controller.o
 obj/third_party/blink/renderer/modules/webgl/webgl/webgl_rendering_context_base.o
+obj/ui/native_theme/native_theme/os_settings_provider_ios.o
+obj/base/base/file_posix.o
+obj/sql/sql/vfs_wrapper.o
 EOF
   python3 - <<'PY'
 import os

@@ -19,12 +19,12 @@ the pinned engine first, translate to `patches/` once proven.
   Standalone app-side PR gated upfront on `avc1`/`hvc1` + `mp4a` fMP4 codecs (rejecting VP9/AV1+Opus incompatible with `AVAssetExportPresetPassthrough`).
 - [ ] **`extensions/tabs.json` schema expansion (next engine wave).**
   Deferred from Kernel 44 to avoid `ios_api_json_strings` codegen churn; batch into the next engine wave.
-- [ ] **Track `UIWindow` appearance override in `0021-ios-sideload-dark-mode.patch` (next engine wave).**
-  Read the active `UIWindow.traitCollection.userInterfaceStyle` (in addition to `UIWindowScene`) inside `OsSettingsProviderIOS::ScenesAreDark()` so Blink's `prefers-color-scheme` follows Curium's independent App Appearance override without restarting.
-- [ ] **Stamp `com.apple.runningboard.can-suspend-locked` in Chromium storage layers on `IS_IOS` (next engine wave).**
-  Stamp the xattr on file open/lock in `sql::Database` (DB + `-wal`/`-shm`/`-journal`), LevelDB `Env` `LockFile`, and `base::File::Lock` on `IS_IOS`. Exit condition: retire the downstream background `(dev_t, ino_t)`-cached inode scan bridge in `CuriumFingerprintProfileStorage.stampChromiumSuspendLockedAttributes` once `Kernel.lock` repins to this wave.
-- [ ] **Bound generated code cache & evaluate disabling Chromium `History` SQLite (next engine wave).**
-  Cap `GetGeneratedCodeCacheSettings` in `IOSContentBrowserClient` (`patches/0026`), and evaluate setting `prefs::kSavingBrowserHistoryDisabled = true` (`patches/0046`) if visited-link coloring and extensions do not require Chromium's duplicate `History` SQLite DB alongside `curium.sqlite`.
+- [ ] **Track `UIWindow` appearance override in `0021-ios-sideload-dark-mode.patch` (landed for Kernel 46, pending `Kernel.lock` repin).**
+  Updated `OsSettingsProviderIOS` to resolve active `UIWindow.overrideUserInterfaceStyle` / `traitCollection.userInterfaceStyle` and observe window trait changes alongside `UIWindowScene`.
+- [ ] **Stamp `com.apple.runningboard.can-suspend-locked` in Chromium storage layers on `IS_IOS` (landed in `0117` for Kernel 46, pending `Kernel.lock` repin).**
+  Stamps `com.apple.runningboard.can-suspend-locked` (read-before-write to avoid APFS metadata churn) in `base/files/file_posix.cc` (`CallFcntlFlock`, covering `base::File::Lock` and LevelDB `ChromiumEnv::LockFile` → `FilesystemImpl::LockFileLocal`) and `sql/vfs_wrapper.{h,cc}` (`Open` + `ShmMap` for DB/`-wal`/`-shm`/`-journal`). Exit condition: retire the downstream background `(dev_t, ino_t)`-cached inode scan bridge in `CuriumFingerprintProfileStorage.stampChromiumSuspendLockedAttributes` once `Kernel.lock` repins to Kernel 46.
+- [x] **Bound generated code cache & evaluate disabling Chromium `History` SQLite (landed in `0117` for Kernel 46).**
+  Capped `IOSContentBrowserClient::GetGeneratedCodeCacheSettings` at `64 MiB` (`0117`). Kept `prefs::kSavingBrowserHistoryDisabled = false` after tracing M160.43 upstream: `FaviconServiceImpl` unconditionally opens `History` SQLite (`CHECK(history_service_)`), and `ExpireHistoryBackend` only prunes `ON_VISIT` favicons written by `WebFaviconDriver` when expiring `HistoryDatabase` rows, so disabling history writes would leave `Favicons` SQLite growing unboundedly without avoiding the `History` DB open.
 
 ## Live Hooks
 

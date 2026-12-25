@@ -224,7 +224,7 @@ index f93dcea..77fdfb8 100644
      "//ios/chrome/browser/web/model",
      "//ios/chrome/browser/web/model:delegate",
 diff --git a/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm b/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm
-index d092fc1..0518b4a 100644
+index 0314115..682d9b3 100644
 --- a/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm
 +++ b/ios/chrome/browser/browser_view/ui_bundled/browser_coordinator.mm
 @@ -245,7 +245,6 @@
@@ -235,7 +235,7 @@ index d092fc1..0518b4a 100644
  #import "ios/chrome/browser/voice/ui_bundled/text_to_speech_playback_controller.h"
  #import "ios/chrome/browser/voice/ui_bundled/text_to_speech_playback_controller_factory.h"
  #import "ios/chrome/browser/web/model/choose_file/choose_file_tab_helper.h"
-@@ -1800,6 +1799,13 @@ - (void)showComposeboxFromEntrypoint:(ComposeboxEntrypoint)entrypoint
+@@ -1801,6 +1800,13 @@ - (void)showComposeboxFromEntrypoint:(ComposeboxEntrypoint)entrypoint
  }
  
  - (void)showComposeboxWithParams:(ComposeboxFocusParams*)params {
@@ -249,7 +249,7 @@ index d092fc1..0518b4a 100644
    if (_composeboxCoordinator) {
      return;
    }
-@@ -1879,6 +1885,9 @@ - (void)preloadVoiceSearch {
+@@ -1880,6 +1886,9 @@ - (void)preloadVoiceSearch {
  }
  
  - (void)startVoiceSearch {
@@ -259,7 +259,7 @@ index d092fc1..0518b4a 100644
    id<SceneCommands> sceneHandler =
        HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
    [sceneHandler stopAllVoiceSearch];
-@@ -3169,10 +3178,6 @@ - (void)voiceSearchCoordinator:(ChromeCoordinator*)coordinator
+@@ -3017,10 +3026,6 @@ - (void)voiceSearchCoordinator:(ChromeCoordinator*)coordinator
               didRecognizeQuery:(NSString*)query {
    CHECK_EQ(coordinator, _voiceSearchCoordinator);
    [self stopVoiceSearchCoordinator];
@@ -267,7 +267,7 @@ index d092fc1..0518b4a 100644
 -    VoiceSearchNavigationTabHelper::FromWebState(activeWebState)
 -        ->WillLoadVoiceSearchResult();
 -  }
-   _urlLoadingBrowserAgent->LoadURLForQuery(query);
+   _urlLoadingBrowserAgent->LoadURLForQuery(query, /*is_voice_search=*/true);
  }
  
 diff --git a/ios/chrome/browser/browser_view/ui_bundled/tab_lifecycle_mediator.mm b/ios/chrome/browser/browser_view/ui_bundled/tab_lifecycle_mediator.mm
@@ -326,14 +326,15 @@ index 047b29b..8f428fb 100644
  
    data_controls::DataControlsTabHelper::FromWebState(webState)
 diff --git a/ios/chrome/browser/composebox/coordinator/BUILD.gn b/ios/chrome/browser/composebox/coordinator/BUILD.gn
-index 45e9077..d6da993 100644
+index 454b3a5..8c56ad6 100644
 --- a/ios/chrome/browser/composebox/coordinator/BUILD.gn
 +++ b/ios/chrome/browser/composebox/coordinator/BUILD.gn
-@@ -126,7 +126,6 @@ source_set("input_plate") {
+@@ -125,7 +125,6 @@ source_set("input_plate") {
      "//ios/chrome/browser/tab_switcher/ui_bundled:utils",
      "//ios/chrome/browser/tabs/model",
      "//ios/chrome/browser/variations/model/client",
 -    "//ios/chrome/browser/voice/model",
+     "//ios/chrome/browser/voice/model:url_rewriter",
      "//ios/chrome/browser/web/model",
      "//ios/chrome/browser/web/model:page_placeholder",
      "//ios/web",
@@ -361,76 +362,18 @@ index 23b2f97..50e476f 100644
        browser->GetCommandDispatcher(), BrowserCoordinatorCommands);
    [commands showComposeboxFromEntrypoint:entrypoint withQuery:query];
 diff --git a/ios/chrome/browser/composebox/coordinator/composebox_input_plate_mediator.mm b/ios/chrome/browser/composebox/coordinator/composebox_input_plate_mediator.mm
-index 8d9ee4e..082d301 100644
+index 5519373..9ce8c17 100644
 --- a/ios/chrome/browser/composebox/coordinator/composebox_input_plate_mediator.mm
 +++ b/ios/chrome/browser/composebox/coordinator/composebox_input_plate_mediator.mm
-@@ -109,7 +109,6 @@
+@@ -110,7 +110,6 @@
  #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_utils.h"
  #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
  #import "ios/chrome/browser/url_loading/model/url_loading_util.h"
 -#import "ios/chrome/browser/voice/model/voice_search_navigations_tab_helper.h"
+ #import "ios/chrome/browser/voice/model/voice_search_url_rewriter.h"
  #import "ios/chrome/common/NSString+Chromium.h"
  #import "ios/chrome/common/ui/favicon/favicon_attributes.h"
- #import "ios/chrome/common/ui/util/image_util.h"
-@@ -826,24 +825,12 @@ - (void)sendText:(NSString*)text {
-   [self sendText:text additionalParams:{}];
- }
- 
--- (void)sendText:(NSString*)text
--    additionalParams:(std::map<std::string, std::string>)additionalParams {
--  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
--  [self sendText:text
--      additionalParams:std::move(additionalParams)
--       fromVoiceSearch:NO];
--}
--
- - (void)sendVoiceSearchQuery:(NSString*)query {
--  DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
--  [self sendText:query additionalParams:{} fromVoiceSearch:YES];
-+  [self sendText:query additionalParams:{}];
- }
- 
--// Sends `text` with `additionalParams`. `fromVoiceSearch` indicates whether
--// `text` was recognized by Voice Search.
- - (void)sendText:(NSString*)text
--    additionalParams:(std::map<std::string, std::string>)additionalParams
--     fromVoiceSearch:(BOOL)fromVoiceSearch {
-+    additionalParams:(std::map<std::string, std::string>)additionalParams {
-   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
-   // If the session is null, or if this is a regular search with no attachments,
-   // the contextual session is bypassed and a standard search URL is generated.
-@@ -853,7 +840,7 @@ - (void)sendText:(NSString*)text
-     if (_templateURLService) {
-       GURL URL = GetDefaultSearchURLForSearchTerms(_templateURLService,
-                                                    [text cr_UTF16String]);
--      [self didCreateSearchURL:URL fromVoiceSearch:fromVoiceSearch];
-+      [self didCreateSearchURL:URL];
-     }
-     return;
-   }
-@@ -888,7 +875,7 @@ - (void)sendText:(NSString*)text
-   __weak __typeof(self) weakSelf = self;
-   auto callback =
-       base::BindPostTaskToCurrentDefault(base::BindOnce(^(GURL URL) {
--        [weakSelf didCreateSearchURL:URL fromVoiceSearch:fromVoiceSearch];
-+        [weakSelf didCreateSearchURL:URL];
-       }));
- 
-   auto createSearchUrlCallback = base::BindOnce(
-@@ -2146,10 +2133,8 @@ - (BOOL)shouldInvokeAssistantForAIMQuery {
-          [self isActiveTabAttached];
- }
- 
--// Loads the aim query once the URL is generated by the Contextual search
--// session. `fromVoiceSearch` indicates whether the query was recognized by
--// Voice Search.
--- (void)didCreateSearchURL:(GURL)URL fromVoiceSearch:(BOOL)fromVoiceSearch {
-+// Loads a query once its search URL is available.
-+- (void)didCreateSearchURL:(GURL)URL {
-   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
-   [self recordNavigationInitiated];
- 
-@@ -2178,12 +2163,6 @@ - (void)didCreateSearchURL:(GURL)URL fromVoiceSearch:(BOOL)fromVoiceSearch {
+@@ -2216,12 +2215,6 @@ - (void)didCreateSearchURL:(GURL)URL fromVoiceSearch:(BOOL)fromVoiceSearch {
        ui::PAGE_TRANSITION_GENERATED,
        /*destination_url_entered_without_scheme=*/false, _isIncognito);
  
@@ -469,18 +412,18 @@ index d4305e0..5f9535e 100644
  }
  
 diff --git a/ios/chrome/browser/intelligence/features/features.mm b/ios/chrome/browser/intelligence/features/features.mm
-index f9c2688..fd36cc6 100644
+index e682a71..baae977 100644
 --- a/ios/chrome/browser/intelligence/features/features.mm
 +++ b/ios/chrome/browser/intelligence/features/features.mm
-@@ -38,7 +38,7 @@ bool IsEnhancedCalendarEnabled() {
- // remains disabled by default for other locales and countries.
- BASE_FEATURE(kPageActionMenu, base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -235,7 +235,7 @@ bool IsEnhancedCalendarEnabled() {
+                                        "tc",
+                                        "vg");
  
 -BASE_FEATURE(kGeminiKillSwitch, base::FEATURE_DISABLED_BY_DEFAULT);
 +BASE_FEATURE(kGeminiKillSwitch, base::FEATURE_ENABLED_BY_DEFAULT);
  
- // Default enabled countries for PageActionMenu in Gemini for Chrome
- // Expansion V4.
+ // Default enabled locales for PageActionMenu. Locales are
+ // matching desktop in chrome/browser/glic/public/glic_enabling.cc.
 diff --git a/ios/chrome/browser/main/model/BUILD.gn b/ios/chrome/browser/main/model/BUILD.gn
 index b73aaac..98c9e3d 100644
 --- a/ios/chrome/browser/main/model/BUILD.gn
@@ -985,7 +928,7 @@ index 8687a2c..2d77be8 100644
    // shopping) to the service's map of supported transformers.
    bookmarks::BookmarkModel* bookmark_model =
 diff --git a/ios/chrome/browser/voice/model/BUILD.gn b/ios/chrome/browser/voice/model/BUILD.gn
-index 111dc98..1b5d602 100644
+index 0f27bde..3aa9644 100644
 --- a/ios/chrome/browser/voice/model/BUILD.gn
 +++ b/ios/chrome/browser/voice/model/BUILD.gn
 @@ -11,8 +11,6 @@ source_set("model") {
@@ -997,13 +940,14 @@ index 111dc98..1b5d602 100644
    ]
  
    deps = [
-@@ -77,6 +75,8 @@ source_set("unit_tests") {
+@@ -88,6 +86,8 @@ source_set("unit_tests") {
      "speech_input_locale_config_impl_unittest.mm",
      "text_to_speech_listener_unittest.mm",
      "text_to_speech_parser_unittest.mm",
 +    "voice_search_navigations_tab_helper.h",
 +    "voice_search_navigations_tab_helper.mm",
      "voice_search_navigations_tab_helper_unittest.mm",
+     "voice_search_url_rewriter_unittest.mm",
    ]
  
 diff --git a/ios/chrome/browser/web/model/BUILD.gn b/ios/chrome/browser/web/model/BUILD.gn

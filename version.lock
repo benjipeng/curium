@@ -1,9 +1,9 @@
-# Pinned upstream Chromium revision on M160 Beta release branch (refs/branch-heads/8195, tag 160.0.8195.7).
+# Pinned upstream Chromium revision on M160 Stable release branch (refs/branch-heads/8195, tag 160.0.8195.43).
 # Advance trunk via: python3 scripts/resolve_pin.py --write (or pin release tags manually).
-CHROMIUM_REV=1247e6224261a4f7bbb02bff4cd09d699abc590d
-CHROMIUM_VERSION=160.0.8195.7
-V8_REV=fcc085b0cc9acb2dad678d4121b4c8aa5d7ec078
-ANGLE_REV=bd9c87d854be23a09d804460b1346f0c6a3ee0c7
+CHROMIUM_REV=287599ea0bc1937dabbc5b6d8e41c5754a698b0e
+CHROMIUM_VERSION=160.0.8195.43
+V8_REV=9f2142d6a7e254ceab1e11ae38c74949215609a3
+ANGLE_REV=05f69c23a93d5c1e582f6b6e6053e7e9fac6da17
 XCODE_APP=/Applications/Xcode_27.1.app
 XCODE_BUILD=27A9275
 BUNDLE_ID_PREFIX=com.benjipeng.chromiumblink

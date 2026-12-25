@@ -5,7 +5,7 @@ run-name: ${{ inputs.backfill_index_only && 'Backfill graph index' || inputs.ver
 # comes from scripts/plan_pipeline.py (inputs by content, never this YAML).
 #
 #   0 SDK stub (Mac) -> 1 Codegen (Linux) -> 2 Apple tools (Mac)
-#     -> 3 Compile x 18 (Linux, parallel) -> 4 Link (Linux) -> 5 Package (Mac)
+#     -> 3 Compile x 16 (Linux, parallel) -> 4 Link (Linux) -> 5 Package (Mac)
 #
 # Finished stages and shards are reused across runs; a new run only does the
 # work whose checkpoint is missing. Pure implementation-only patch edits can
@@ -310,7 +310,7 @@ jobs:
     timeout-minutes: 185
     strategy:
       fail-fast: false
-      max-parallel: 18
+      max-parallel: 16
       matrix:
         target: ${{ fromJSON(needs.plan.outputs.compile_matrix_json) }}
     env:

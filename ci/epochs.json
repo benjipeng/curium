@@ -1,7 +1,7 @@
 {
   "codegen": 1,
   "apple": 1,
-  "compile": 1,
+  "compile": 2,
   "link": 1,
   "package": 1
 }

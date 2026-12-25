@@ -147,48 +147,92 @@ def commit_all(root: pathlib.Path, message: str) -> str:
 class RealRepoInvarianceTests(unittest.TestCase):
     def test_classification_and_key_invariance(self):
         pp.check_classification()
-        self.assertEqual(pp.digest(*pp.COMMON), pp.digest_at_commit("HEAD", *pp.COMMON))
-        self.assertEqual(pp.digest("patches"), pp.digest_at_commit("HEAD", "patches"))
+        self.assertEqual(pp.SHARD_COUNT, 16)
 
         lock = pp.read_lock()
         epochs = json.loads((pp.ROOT / "ci/epochs.json").read_text())
+        self.assertEqual(epochs["compile"], 2)
         src = "sha256:" + "0" * 64
         stub = "sha256:" + "1" * 64
 
-        def stage_key_wt(stage: str, *extra: str) -> str:
-            return pp.digest(f"={stage}", f"=epoch:{epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
+        # Unconditionally verify working-tree `digest()` vs `digest_at_commit("HEAD")`
+        # parity across COMMON, patches, and all five stages on a clean git repo.
+        with tempfile.TemporaryDirectory() as td:
+            syn = pathlib.Path(td)
+            build_synthetic_repo(syn)
+            with mock_patch.object(pp, "ROOT", syn):
+                syn_lock = pp.read_lock()
+                syn_epochs = json.loads((syn / "ci/epochs.json").read_text())
+                self.assertEqual(pp.digest(*pp.COMMON), pp.digest_at_commit("HEAD", *pp.COMMON))
+                self.assertEqual(pp.digest("patches"), pp.digest_at_commit("HEAD", "patches"))
 
-        def stage_key_head(stage: str, *extra: str) -> str:
-            return pp.digest_at_commit("HEAD", f"={stage}", f"=epoch:{epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
+                def syn_wt(stage: str, *extra: str) -> str:
+                    return pp.digest(f"={stage}", f"=epoch:{syn_epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
 
-        k_codegen_wt = stage_key_wt("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
-        k_apple_wt = stage_key_wt("apple", f"=codegen:{k_codegen_wt}", f"=xcode:{lock['XCODE_BUILD']}")
-        k_compile_wt = stage_key_wt("compile", f"=codegen:{k_codegen_wt}", f"=apple:{k_apple_wt}", f"=shards:{pp.SHARD_COUNT}")
-        k_link_wt = stage_key_wt("link", f"=compile:{k_compile_wt}")
-        k_package_wt = stage_key_wt(
-            "package",
-            f"=link:{k_link_wt}",
-            "=app_groups:false",
-            f"=xcode:{lock['XCODE_BUILD']}",
-            f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
+                def syn_head(stage: str, *extra: str) -> str:
+                    return pp.digest_at_commit("HEAD", f"={stage}", f"=epoch:{syn_epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
+
+                cg_w = syn_wt("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{syn_lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+                ap_w = syn_wt("apple", f"=codegen:{cg_w}", f"=xcode:{syn_lock['XCODE_BUILD']}")
+                cp_w = syn_wt("compile", f"=codegen:{cg_w}", f"=apple:{ap_w}", f"=shards:{pp.SHARD_COUNT}")
+                lk_w = syn_wt("link", f"=compile:{cp_w}")
+                pk_w = syn_wt("package", f"=link:{lk_w}", "=app_groups:false", f"=xcode:{syn_lock['XCODE_BUILD']}", f"=prefix:{syn_lock['BUNDLE_ID_PREFIX']}")
+
+                cg_h = syn_head("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{syn_lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+                ap_h = syn_head("apple", f"=codegen:{cg_h}", f"=xcode:{syn_lock['XCODE_BUILD']}")
+                cp_h = syn_head("compile", f"=codegen:{cg_h}", f"=apple:{ap_h}", f"=shards:{pp.SHARD_COUNT}")
+                lk_h = syn_head("link", f"=compile:{cp_h}")
+                pk_h = syn_head("package", f"=link:{lk_h}", "=app_groups:false", f"=xcode:{syn_lock['XCODE_BUILD']}", f"=prefix:{syn_lock['BUNDLE_ID_PREFIX']}")
+                self.assertEqual((cg_w, ap_w, cp_w, lk_w, pk_w), (cg_h, ap_h, cp_h, lk_h, pk_h))
+
+        # On the real repo, verify working-tree vs HEAD parity for every unmodified keyed path
+        # (and full 5-stage parity when the checkout is clean, e.g. in CI).
+        keyed_paths = list(dict.fromkeys(list(pp.COMMON) + [f for files in pp.STAGE_FILES.values() for f in files]))
+        dirty_out = subprocess.check_output(
+            ["git", "status", "--porcelain", "--", *keyed_paths, "version.lock", "ci/epochs.json"],
+            cwd=REPO_ROOT,
+            text=True,
         )
+        dirty_files = {line[3:].split(" -> ")[-1].strip() for line in dirty_out.splitlines() if line.strip()}
+        for rel in keyed_paths:
+            if not any(d == rel or d.startswith(rel + "/") for d in dirty_files):
+                self.assertEqual(pp.digest(rel), pp.digest_at_commit("HEAD", rel), f"Parity mismatch for clean path {rel}")
 
-        k_codegen_h = stage_key_head("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
-        k_apple_h = stage_key_head("apple", f"=codegen:{k_codegen_h}", f"=xcode:{lock['XCODE_BUILD']}")
-        k_compile_h = stage_key_head("compile", f"=codegen:{k_codegen_h}", f"=apple:{k_apple_h}", f"=shards:{pp.SHARD_COUNT}")
-        k_link_h = stage_key_head("link", f"=compile:{k_compile_h}")
-        k_package_h = stage_key_head(
-            "package",
-            f"=link:{k_link_h}",
-            "=app_groups:false",
-            f"=xcode:{lock['XCODE_BUILD']}",
-            f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
-        )
+        if not dirty_files:
+            def stage_key_wt(stage: str, *extra: str) -> str:
+                return pp.digest(f"={stage}", f"=epoch:{epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
 
-        self.assertEqual(
-            (k_codegen_wt, k_apple_wt, k_compile_wt, k_link_wt, k_package_wt),
-            (k_codegen_h, k_apple_h, k_compile_h, k_link_h, k_package_h),
-        )
+            def stage_key_head(stage: str, *extra: str) -> str:
+                return pp.digest_at_commit("HEAD", f"={stage}", f"=epoch:{epochs[stage]}", *extra, *pp.STAGE_FILES[stage])
+
+            k_codegen_wt = stage_key_wt("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+            k_apple_wt = stage_key_wt("apple", f"=codegen:{k_codegen_wt}", f"=xcode:{lock['XCODE_BUILD']}")
+            k_compile_wt = stage_key_wt("compile", f"=codegen:{k_codegen_wt}", f"=apple:{k_apple_wt}", f"=shards:{pp.SHARD_COUNT}")
+            k_link_wt = stage_key_wt("link", f"=compile:{k_compile_wt}")
+            k_package_wt = stage_key_wt(
+                "package",
+                f"=link:{k_link_wt}",
+                "=app_groups:false",
+                f"=xcode:{lock['XCODE_BUILD']}",
+                f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
+            )
+
+            k_codegen_h = stage_key_head("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock['BUNDLE_ID_PREFIX']}", *pp.COMMON)
+            k_apple_h = stage_key_head("apple", f"=codegen:{k_codegen_h}", f"=xcode:{lock['XCODE_BUILD']}")
+            k_compile_h = stage_key_head("compile", f"=codegen:{k_codegen_h}", f"=apple:{k_apple_h}", f"=shards:{pp.SHARD_COUNT}")
+            k_link_h = stage_key_head("link", f"=compile:{k_compile_h}")
+            k_package_h = stage_key_head(
+                "package",
+                f"=link:{k_link_h}",
+                "=app_groups:false",
+                f"=xcode:{lock['XCODE_BUILD']}",
+                f"=prefix:{lock['BUNDLE_ID_PREFIX']}",
+            )
+
+            self.assertEqual(
+                (k_codegen_wt, k_apple_wt, k_compile_wt, k_link_wt, k_package_wt),
+                (k_codegen_h, k_apple_h, k_compile_h, k_link_h, k_package_h),
+            )
 
         # Verify historical Build 44 digest algorithm stability when 8b5f6ef is reachable.
         has_b44 = subprocess.run(
@@ -211,7 +255,8 @@ class RealRepoInvarianceTests(unittest.TestCase):
 
             k_cg_44 = stage_key_44("codegen", f"=src:{src}", f"=stub:{stub}", f"=prefix:{lock_44['BUNDLE_ID_PREFIX']}", *pp.COMMON)
             k_ap_44 = stage_key_44("apple", f"=codegen:{k_cg_44}", f"=xcode:{lock_44['XCODE_BUILD']}")
-            k_cp_44 = stage_key_44("compile", f"=codegen:{k_cg_44}", f"=apple:{k_ap_44}", f"=shards:{pp.SHARD_COUNT}")
+            # Build 44 used 18 shards before Tier 2 switched SHARD_COUNT to 16.
+            k_cp_44 = stage_key_44("compile", f"=codegen:{k_cg_44}", f"=apple:{k_ap_44}", "=shards:18")
             self.assertEqual(k_cg_44, "1f85817035c3d9c7bbbe")
             self.assertEqual(k_ap_44, "2bd7377749b6fa7d82e7")
             self.assertEqual(k_cp_44, "22eaeed27ee22740a8f1")
@@ -226,9 +271,10 @@ class RealRepoInvarianceTests(unittest.TestCase):
         self.assertTrue(referenced.issubset(exported), f"Missing plan outputs: {referenced - exported}")
 
         # Stage 2.5 (verify_apple_objects) is decoupled from compile.needs and safely gated in link.
-        compile_m = re.search(r"(?ms)^  compile:\n.*?^    needs:\s*\[([^\]]+)\]", wf_text)
+        compile_m = re.search(r"(?ms)^  compile:\n.*?^    needs:\s*\[([^\]]+)\](.*?)^  link:", wf_text)
         self.assertIsNotNone(compile_m)
         self.assertNotIn("verify_apple_objects", compile_m.group(1))
+        self.assertRegex(compile_m.group(2), r"(?m)^\s+max-parallel:\s*16\s*$")
 
         link_m = re.search(r"(?ms)^  link:\n.*?^    needs:\s*\[([^\]]+)\]\n\s+if:\s*(.+)", wf_text)
         self.assertIsNotNone(link_m)
@@ -389,7 +435,7 @@ class IncrementalPipelineTests(unittest.TestCase):
             self.assertEqual(out_c["incremental_mode"], "true")
             self.assertEqual(out_c["anchor_commit"], commit_a)
             keys_c = json.loads(out_c["shard_keys_json"])
-            # C reuses BOTH A's 16 untouched shards AND B's rebuilt shard s1!
+            # C reuses BOTH A's untouched shards AND B's rebuilt shard s1!
             self.assertEqual(keys_c[s1], keys_b[s1])
             self.assertNotEqual(keys_c[s2], k_compile_a)
             self.assertEqual(json.loads(out_c["shards_json"]), [s2])

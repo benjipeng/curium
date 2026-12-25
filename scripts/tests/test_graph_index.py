@@ -173,7 +173,7 @@ class GraphIndexTests(unittest.TestCase):
     def _assert_index_contents(self, idx: dict) -> None:
         self.assertEqual(idx["schema_version"], 1)
         self.assertEqual(idx["k_codegen"], "a" * 20)
-        self.assertEqual(idx["shard_count"], 18)
+        self.assertEqual(idx["shard_count"], 16)
         self.assertFalse(idx["has_ninja_validations"])
         self.assertRegex(idx["graph_pruned_sha256"], r"^[0-9a-f]{64}$")
         self.assertRegex(idx["codegen_targets_sha256"], r"^[0-9a-f]{64}$")
@@ -210,7 +210,7 @@ class GraphIndexTests(unittest.TestCase):
                     k_codegen="a" * 20,
                     src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                     stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                    shard_count=18,
+                    shard_count=16,
                     src_dir=src_dir,
                     apple_cache_dir=apple_cache,
                     require_rg=False,
@@ -225,7 +225,7 @@ class GraphIndexTests(unittest.TestCase):
                     k_codegen="a" * 20,
                     src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                     stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                    shard_count=18,
+                    shard_count=16,
                     src_dir=src_dir,
                     apple_cache_dir=apple_cache,
                     require_rg=True,
@@ -265,7 +265,7 @@ class GraphIndexTests(unittest.TestCase):
                         k_codegen="a" * 20,
                         src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                         stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                        shard_count=18,
+                        shard_count=16,
                         src_dir=src_dir,
                         require_rg=True,
                     )
@@ -281,7 +281,7 @@ class GraphIndexTests(unittest.TestCase):
                     k_codegen="a" * 20,
                     src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                     stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                    shard_count=18,
+                    shard_count=16,
                     src_dir=src_dir,
                 )
             self.assertTrue(idx["has_ninja_validations"])
@@ -304,7 +304,7 @@ class GraphIndexTests(unittest.TestCase):
                         k_codegen="a" * 20,
                         src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                         stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                        shard_count=18,
+                        shard_count=16,
                         src_dir=src_dir,
                     )
 
@@ -322,7 +322,7 @@ class GraphIndexTests(unittest.TestCase):
                     "--k-codegen", "b" * 20,
                     "--src-ref", "ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                     "--stub-ref", "ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                    "--shard-count", "18",
+                    "--shard-count", "16",
                     "--apple-cache-dir", str(apple_cache),
                     "--output", str(out_json),
                 ])
@@ -396,7 +396,7 @@ class GraphIndexTests(unittest.TestCase):
                     k_codegen="c" * 20,
                     src_ref="ghcr.io/o/r/chromium-ios-src@sha256:" + "1" * 64,
                     stub_ref="ghcr.io/o/r/xcode-stub@sha256:" + "2" * 64,
-                    shard_count=18,
+                    shard_count=16,
                     src_dir=src_dir,
                     apple_cache_dir=apple_cache,
                 )

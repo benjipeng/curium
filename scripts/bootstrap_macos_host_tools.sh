@@ -119,8 +119,21 @@ def rel_under_src(dep_key: str) -> pathlib.Path:
     return src_dir / norm
 
 
-# Unused 1.1 GB legacy Intel Swift 5.8 CIPD bundle; builds use system Xcode 27 Swift 6.2.
-SKIP_CIPD_KEYS = {"src/third_party/swift-toolchain"}
+# Unused hermetic Swift CIPD bundles (M160 split src/third_party/swift-toolchain
+# into platform subkeys). iOS builds on Xcode >= 15 (we use Xcode 27.1) set
+# swift_toolchain_path = "" in build/toolchain/apple/toolchain.gni and invoke
+# Xcode's system swiftc instead.
+SKIP_CIPD_KEYS = {
+    "src/third_party/swift-toolchain",
+    "src/third_party/swift-toolchain/mac-arm64",
+    "src/third_party/swift-toolchain/mac-amd64",
+}
+
+# Unused Intel x64 Node tarball on Apple Silicon arm64 hosts (third_party/node/node.gni
+# and node.py select //third_party/node/mac_arm64 when host_cpu == "arm64").
+SKIP_GCS_KEYS = {
+    "src/third_party/node/mac",
+}
 
 cipd_entries: list[tuple[str, list[tuple[str, str]]]] = []
 gcs_plan: list[tuple[str, str, list[dict[str, object]]]] = []
@@ -157,6 +170,8 @@ for dep_key, spec in sorted(parsed.get("deps", {}).items()):
                 cipd_entries.append((dep_key, resolved_pkgs))
 
     elif dep_type == "gcs":
+        if dep_key in SKIP_GCS_KEYS:
+            continue
         top_mac = eval_cond(cond, mac_vars)
         if not top_mac:
             continue
