@@ -18,6 +18,7 @@ enum CuriumFingerprintPresets {
     static let allBuiltIns: [CuriumFingerprintProfile] = [
         macosDesktopFirst,
         privacyHardened,
+        chinaMainland,
     ]
 
     static let builtInIDs: Set<String> = Set(allBuiltIns.map(\.id)).union(["default"])
@@ -214,6 +215,32 @@ enum CuriumFingerprintPresets {
         ),
         fingerprintSeed: nil,
         farbling: .allEnabled,
+        fontProfile: .apple,
+        hideSpeechVoices: false
+    )
+
+    /// Simplified-Chinese mainland China profile derived from the verified Apple Silicon
+    /// macOS Chrome 158 stack: zh-CN/zh/en languages, Asia/Shanghai timezone, and native
+    /// Apple fonts (PingFang SC) so Chinese web identities report a coherent locale.
+    static let chinaMainland = CuriumFingerprintProfile(
+        id: "china-macos",
+        displayName: "China Mainland (macOS · 简体中文)",
+        notes: "Verified macOS arm64 Chrome 158 profile with Simplified Chinese (zh-CN, zh, en) and Asia/Shanghai timezone for mainland-China user device simulation.",
+        isBuiltIn: true,
+        revision: 1,
+        defaultSlot: .desktop,
+        mobile: stableMacOSDesktopSlot,
+        desktop: stableMacOSDesktopSlot,
+        languages: ["zh-CN", "zh", "en"],
+        proxy: .system,
+        webrtcIpHandlingPolicy: .default,
+        enableDoNotTrack: false,
+        enableGlobalPrivacyControl: false,
+        hardware: CuriumHardwareOverrides(
+            hardwareConcurrency: 8,
+            deviceMemoryGB: 8,
+            timezone: "Asia/Shanghai"
+        ),
         fontProfile: .apple,
         hideSpeechVoices: false
     )
@@ -667,9 +694,13 @@ enum CuriumFingerprintDevicePools {
     static let macosPrivacyHardened: [CuriumHardwareProfileVariant] =
         makeMacOSAppleSiliconVariants(poolID: CuriumFingerprintPresets.privacyHardened.id)
 
+    static let chinaMacOS: [CuriumHardwareProfileVariant] =
+        makeMacOSAppleSiliconVariants(poolID: CuriumFingerprintPresets.chinaMainland.id)
+
     static let allPools: [String: [CuriumHardwareProfileVariant]] = [
         CuriumFingerprintPresets.macosDesktopFirst.id: macosDesktop,
         CuriumFingerprintPresets.privacyHardened.id: macosPrivacyHardened,
+        CuriumFingerprintPresets.chinaMainland.id: chinaMacOS,
     ]
 
     static func variants(forTemplateID templateID: String?) -> [CuriumHardwareProfileVariant] {
@@ -701,8 +732,8 @@ enum CuriumFingerprintDevicePools {
         let platformPool: String?
         switch primarySlot.platform {
         case "macOS":
-            if templateKey == CuriumFingerprintPresets.privacyHardened.id {
-                platformPool = CuriumFingerprintPresets.privacyHardened.id
+            if let templateKey, allPools[templateKey] != nil {
+                platformPool = templateKey
             } else {
                 platformPool = CuriumFingerprintPresets.macosDesktopFirst.id
             }
@@ -800,6 +831,15 @@ struct CuriumProfileTemplate: Identifiable, Equatable, Sendable {
             defaultSymbolName: "shield.lefthalf.filled",
             defaultPalette: .thorium,
             baseProfile: CuriumFingerprintPresets.privacyHardened
+        ),
+        CuriumProfileTemplate(
+            id: CuriumFingerprintPresets.chinaMainland.id,
+            title: "China Mainland (macOS · 简体中文)",
+            subtitle: "Apple Silicon macOS Chrome 158 with Simplified Chinese (zh-CN, zh, en), Asia/Shanghai timezone, and native Chinese fonts.",
+            badge: "中文",
+            defaultSymbolName: "globe",
+            defaultPalette: .neptunium,
+            baseProfile: CuriumFingerprintPresets.chinaMainland
         ),
     ]
 

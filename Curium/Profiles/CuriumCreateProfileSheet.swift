@@ -79,6 +79,16 @@ struct CuriumCreateProfileSheet: View {
         "Australia/Sydney",
     ]
 
+    private static func languagePreset(for languages: [String]?) -> LanguagePreset {
+        guard let first = languages?.first?.lowercased() else { return .system }
+        if first.hasPrefix("zh") { return .zhCN }
+        if first == "en-us" { return .enUS }
+        if first == "en-gb" { return .enGB }
+        if first.hasPrefix("ja") { return .jaJP }
+        if first.hasPrefix("de") { return .deDE }
+        return .system
+    }
+
     var fingerprintStore: CuriumFingerprintStore
     var onCreated: (CuriumFingerprintProfile) -> Void
 
@@ -106,6 +116,8 @@ struct CuriumCreateProfileSheet: View {
     @State private var fixedProxyBypass = ""
     @State private var selectedTimezone = ""
     @State private var selectedLanguagePreset: LanguagePreset = .system
+    @State private var userPickedTimezone = false
+    @State private var userPickedLanguage = false
     @State private var selectedSiteMode: CuriumSiteMode = .adaptive
     @State private var selectedSearchEngine: CuriumSearchEngine = .google
     @State private var alertMessage: String?
@@ -372,6 +384,12 @@ struct CuriumCreateProfileSheet: View {
                     if !userToggledFarbling {
                         enableFarbling = template.enablesFarblingByDefault
                     }
+                    if !userPickedTimezone {
+                        selectedTimezone = template.baseProfile.hardware.timezone ?? ""
+                    }
+                    if !userPickedLanguage {
+                        selectedLanguagePreset = Self.languagePreset(for: template.baseProfile.languages)
+                    }
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -426,7 +444,7 @@ struct CuriumCreateProfileSheet: View {
             Text("Profile Template")
         } footer: {
             Text(
-                "Both templates run Apple Silicon macOS Chrome 158 with isolated cookies, storage, and extensions."
+                "All templates run Apple Silicon macOS Chrome 158 with isolated cookies, storage, and extensions."
             )
         }
     }
@@ -531,7 +549,13 @@ struct CuriumCreateProfileSheet: View {
                     }
                 }
 
-                Picker("Timezone", selection: $selectedTimezone) {
+                Picker("Timezone", selection: Binding(
+                    get: { selectedTimezone },
+                    set: {
+                        selectedTimezone = $0
+                        userPickedTimezone = true
+                    }
+                )) {
                     Text("System Default").tag("")
                     ForEach(Self.commonTimezones, id: \.self) { tz in
                         Text(tz).tag(tz)
@@ -539,7 +563,13 @@ struct CuriumCreateProfileSheet: View {
                 }
                 .accessibilityIdentifier("curium.createProfile.timezone")
 
-                Picker("Language", selection: $selectedLanguagePreset) {
+                Picker("Language", selection: Binding(
+                    get: { selectedLanguagePreset },
+                    set: {
+                        selectedLanguagePreset = $0
+                        userPickedLanguage = true
+                    }
+                )) {
                     ForEach(LanguagePreset.allCases) { preset in
                         Text(preset.title).tag(preset)
                     }
