@@ -555,8 +555,8 @@ struct CuriumFingerprintTests {
             #expect(obj["notes"] == nil)
             #expect(obj["isBuiltIn"] == nil)
         }
-        #expect(CuriumFingerprintPresets.allBuiltIns.count == 2)
-        #expect(CuriumProfileTemplate.allTemplates.map(\.id) == ["macos-desktop", "privacy-hardened"])
+        #expect(CuriumFingerprintPresets.allBuiltIns.count == 3)
+        #expect(CuriumProfileTemplate.allTemplates.map(\.id) == ["macos-desktop", "privacy-hardened", "china-macos"])
         // All verified built-in presets anchor on Apple Silicon macOS Chrome 158 Stable.
         for preset in CuriumFingerprintPresets.allBuiltIns {
             #expect(preset.defaultSlot == .desktop)
@@ -585,6 +585,13 @@ struct CuriumFingerprintTests {
         #expect(CuriumFingerprintPresets.macosDesktopFirst.desktop.platformVersion == CuriumChromeStableBaseline.macOSPlatformVersion)
         #expect(CuriumFingerprintPresets.privacyHardened.webrtcIpHandlingPolicy == .disableNonProxiedUdp)
         #expect(CuriumFingerprintPresets.privacyHardened.enableGlobalPrivacyControl == true)
+        let china = CuriumFingerprintPresets.chinaMainland
+        #expect(china.defaultSlot == .desktop)
+        #expect(china.languages == ["zh-CN", "zh", "en"])
+        #expect(china.hardware.timezone == "Asia/Shanghai")
+        #expect(china.fontProfile == .apple)
+        #expect(china.desktop.platform == "macOS")
+        #expect(china.desktop.webglProfile == .native)
     }
 
     @Test("Validator rejects unsafe profile IDs, bad W3C deviceMemory buckets, invalid proxies, and bad timezones")
@@ -942,7 +949,7 @@ struct CuriumFingerprintTests {
 
         // P1-3: Instantiating with a fixed proxy defaults WebRTC to `.disableNonProxiedUdp` (zero warnings),
         // and pairing `.fixed` with any weaker policy emits a STUN/UDP coherence warning.
-        for templateID in ["macos-desktop", "privacy-hardened"] {
+        for templateID in ["macos-desktop", "privacy-hardened", "china-macos"] {
             let template = try #require(CuriumProfileTemplate.template(for: templateID))
             let instantiated = template.instantiate(
                 id: "p-a1b2c3d4",
@@ -2792,7 +2799,7 @@ struct CuriumWave2MultiProfileAndDownloadsTests {
         )
         #expect(store.profiles.count == 1)
         #expect(store.profiles.first?.id == "default")
-        #expect(store.templates.count == 2)
+        #expect(store.templates.count == 3)
 
         let created = try #require(
             store.createProfile(
@@ -3657,6 +3664,7 @@ struct CuriumPhaseAFingerprintAndSwitchTests {
         let expectedMultiVariantMinimums: [String: Int] = [
             "macos-desktop": 8,
             "privacy-hardened": 8,
+            "china-macos": 8,
         ]
         #expect(Set(CuriumFingerprintDevicePools.allPools.keys) == Set(expectedMultiVariantMinimums.keys))
 
@@ -3864,7 +3872,7 @@ struct CuriumPhaseAFingerprintAndSwitchTests {
         let rootDir = try makeTempDir("curium-pa-seeds")
         defer { try? FileManager.default.removeItem(at: rootDir) }
         let store = CuriumFingerprintStore(fileURL: rootDir.appending(path: CuriumFingerprintStore.fileName))
-        #expect(CuriumProfileTemplate.allTemplates.count == 2)
+        #expect(CuriumProfileTemplate.allTemplates.count == 3)
         #expect(CuriumProfileTemplate.allTemplates.first?.id == "macos-desktop")
 
         // Explicit Apple Silicon chip & RAM variant selection works deterministically.
@@ -3994,6 +4002,7 @@ struct CuriumPhaseAFingerprintAndSwitchTests {
         let multiVariantIDs = [
             "macos-desktop",
             "privacy-hardened",
+            "china-macos",
         ]
 
         for templateID in multiVariantIDs {
@@ -4069,7 +4078,7 @@ struct CuriumPhaseAFingerprintAndSwitchTests {
         let optOutDir = try makeTempDir("curium-pa-hw-optout")
         defer { try? FileManager.default.removeItem(at: optOutDir) }
         let optOutStore = CuriumFingerprintStore(fileURL: optOutDir.appending(path: CuriumFingerprintStore.fileName))
-        for appleID in ["macos-desktop", "privacy-hardened"] {
+        for appleID in ["macos-desktop", "privacy-hardened", "china-macos"] {
             let plainMac = try #require(
                 optOutStore.createProfile(
                     fromTemplate: appleID,
@@ -4221,7 +4230,7 @@ struct CuriumPhaseAFingerprintAndSwitchTests {
         #expect(CuriumFingerprintValidator.validate(rolledPersonal).warnings.isEmpty)
 
         let fixedProxy = CuriumProxyConfig.fixed(rules: "socks5://127.0.0.1:1080", bypassRules: "localhost")
-        for templateID in ["macos-desktop", "privacy-hardened"] {
+        for templateID in ["macos-desktop", "privacy-hardened", "china-macos"] {
             let original = try #require(
                 store.createProfile(
                     fromTemplate: templateID,
